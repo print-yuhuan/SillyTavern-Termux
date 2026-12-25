@@ -247,14 +247,50 @@ get_lan_ipv4
 
     def test_menu_loops_return_when_input_reaches_eof(self):
         (self.tavern / "public/scripts/extensions/third-party/fixture").mkdir(parents=True)
-        for menu in ("tavern_config_menu", "lan_config_menu", "startup_association_menu",
+        for menu in ("tavern_config_menu", "lan_config_menu",
                      "plugin_install_menu", "plugin_uninstall_menu", "plugin_menu",
                      "version_switch_menu", "maintenance_menu", "script_manage_menu",
                      "about_script_menu", "qq_groups_menu", "resource_links_menu",
                      "install_app_menu", "community_links_menu", "open_link_menu"):
             with self.subTest(menu=menu):
-                result = self.harness.run_bash(menu, timeout=1)
+                result = self.harness.run_bash(
+                    "download_resource() { printf 'INSTALL_VERSION=1\\nMENU_VERSION=1\\n' > \"$2\"; }\n" + menu,
+                    timeout=2)
+                self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertLessEqual(result.stdout.count("无效"), 1, result.stdout[:1000])
+
+    def test_config_menu_restores_the_selected_file(self):
+        test_safety.put(self.start, "custom\n")
+        test_safety.put(self.config, "listen: true\n")
+        test_safety.put(self.tavern / "start.sh.bak", "#!/bin/bash\nexit 0\n")
+        test_safety.put(self.tavern / "config.yaml.bak", "listen: false\n")
+        result = self.harness.run_bash("tavern_config_menu", "30")
+        self.assertIn("3. 恢复启动文件", result.stdout)
+        self.assertIn("4. 恢复配置文件", result.stdout)
+        self.assertIn("（0-4）", result.stdout)
+        self.assertNotIn("5. ", result.stdout)
+        self.assertEqual(self.start.read_text(), "#!/bin/bash\nexit 0\n")
+        self.assertEqual(self.config.read_text(), "listen: true\n")
+        self.harness.run_bash("tavern_config_menu", "40")
+        self.assertEqual(self.config.read_text(), "listen: false\n")
+
+    def test_copy_failure_and_symlinks_do_not_clobber_config(self):
+        original = "listen: true\n"
+        backup = self.tavern / "config.yaml.bak"
+        test_safety.put(self.config, original)
+        test_safety.put(backup, "listen: false\n")
+        for setup in ("cp() { return 1; }", "mv() { return 1; }"):
+            result = self.harness.run_bash(setup + "; restore_config_file config.yaml")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("无法恢复", result.stdout)
+            self.assertEqual(self.config.read_text(), original)
+            self.assertFalse(list(self.tavern.glob("*.copy.*")))
+        self.config.unlink()
+        self.config.symlink_to(backup)
+        result = self.harness.run_bash("restore_config_file config.yaml")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.config.is_symlink())
+        self.assertEqual(backup.read_text(), "listen: false\n")
 
     def test_memory_prompt_eof_keeps_start_file_and_does_not_write_setting(self):
         original = '#!/bin/bash\nnode "server.js" "$@"\n'

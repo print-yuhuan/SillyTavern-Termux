@@ -6,7 +6,7 @@
 
 [![GitHub Stars](https://img.shields.io/github/stars/print-yuhuan/SillyTavern-Termux.svg?style=for-the-badge&logo=github)](https://github.com/print-yuhuan/SillyTavern-Termux)
 [![License](https://img.shields.io/badge/License-Custom%20NC-blue.svg?style=for-the-badge)](https://github.com/print-yuhuan/SillyTavern-Termux/blob/main/LICENSE)
-[![Version](https://img.shields.io/badge/Version-2026.10.16-brightgreen.svg?style=for-the-badge)](https://github.com/print-yuhuan/SillyTavern-Termux/blob/main/Menu.sh)
+[![Version](https://img.shields.io/badge/Version-2026.12.25-brightgreen.svg?style=for-the-badge)](https://github.com/print-yuhuan/SillyTavern-Termux/blob/main/Menu.sh)
 [![Platform](https://img.shields.io/badge/Platform-Termux%20(Android)-orange.svg?style=for-the-badge&logo=android)](https://termux.dev/cn/index.html)
 [![QQ一群](https://img.shields.io/badge/QQ一群-807134015-blue?style=for-the-badge&logo=tencentqq)](https://qm.qq.com/q/Z1kk7tCrcG)
 [![QQ二群](https://img.shields.io/badge/QQ二群-1039656113-blue?style=for-the-badge&logo=tencentqq)](https://qm.qq.com/q/jgakXZz3Xi)
@@ -36,7 +36,14 @@
 
 ## 🆕 最近更新
 
-> 当前版本 **v2026.10.16**，支持按公有目录或用户目录管理插件，并依据插件仓库文档与参考资料完善七个插件的说明。
+**v2026.12.25**
+
+- 选择 `1. 启动酒馆` 即可直接运行 SillyTavern。升级后旧启动设置自动失效，无需手动清理文件。
+- 重装时会检查菜单版本，先校验再替换过旧的菜单。酒馆正在运行时，安装器会提示先停止服务。
+- 更新酒馆时会检查本地修改和提交，只有能安全快进时才更新已有的 `release` 分支。依赖安装失败后保留 npm 缓存重试。
+- 备份前检查符号链接和本体文件，恢复前检查目标目录与运行锁。配置文件恢复失败时保留原文件。
+
+**v2026.10.16**
 
 - 👥 **多用户插件**：安装与卸载先选择范围，`1` 固定为公有目录，其余按用户名排序；私有插件分别管理，卸载仅影响所选范围
 - 🧩 **插件说明**：统一简介、核心亮点、使用须知与参考文档，按实际功能补充安全提示
@@ -82,7 +89,7 @@
 - ✅ **零配置安装**：一条命令完成环境检测、依赖安装、字体配置、主程序部署
 - ✅ **智能依赖管理**：自动检测并安装 Node.js、Git、curl 等核心依赖，失败自动重试
 - ✅ **开箱即用**：安装完成后自动配置启动项，重启 Termux 即可进入管理菜单
-- ✅ **容错机制**：依赖安装失败自动清理缓存并重试（最多 3 次），下载失败及时中止并提示
+- ✅ **容错机制**：酒馆依赖最多尝试安装 3 次，重试时保留已有模块和 npm 缓存
 
 ### 🛠️ 全功能管理菜单
 
@@ -155,7 +162,7 @@
 打开 Termux，粘贴并执行以下命令：
 
 ```bash
-curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/Install.sh && bash Install.sh
+curl -fLsS --connect-timeout 10 --max-time 120 -o "$HOME/Install.sh" https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/Install.sh && bash "$HOME/Install.sh"
 ```
 
 **安装过程自动完成以下操作：**
@@ -165,9 +172,11 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 3. ✅ 安装核心依赖（Git、Node.js、curl 等）
 4. ✅ 下载并配置终端字体
 5. ✅ 克隆 SillyTavern 官方仓库
-6. ✅ 下载管理菜单脚本
+6. ✅ 安装管理菜单，若已有兼容或更高版本则保留
 7. ✅ 配置菜单自启动
 8. ✅ 安装 SillyTavern 依赖包
+
+> 同一流程连续访问 GitHub 时，脚本会在两次请求之间等待至少 10 秒。
 
 > ⏱️ **预计耗时**：首次安装约 5-15 分钟（视网络状况而定）
 
@@ -175,7 +184,7 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 
 ### 步骤 3：启动使用
 
-安装完成后，**重启 Termux** 即可自动进入管理菜单。
+安装完成后按任意键进入管理菜单。下次打开 Termux 时，菜单会自动启动。
 
 **🎉 恭喜！现在您可以：**
 
@@ -218,12 +227,11 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 
 ### 🚀 酒馆启动说明
 
-通过主菜单的 `1. 启动酒馆` 单独启动 SillyTavern。若旧版脚本已开启关联启动，请先进入 `3. 酒馆配置` → `3. 关联启动配置` → `2. 关闭关联启动`。
+选择主菜单的 `1. 启动酒馆`。脚本优先运行 `bash start.sh`，没有启动文件时使用 `npm start`。等待终端显示服务地址，再用浏览器打开该地址。要停止酒馆，请返回原会话按 `Ctrl+C`。
 
-**注意事项：**
-- 同一时间只允许一个脚本启动会话；启动锁由系统管理，相关进程结束后自动释放。划掉 Termux 后若全部服务已停止，可直接再次启动；若服务仍在后台运行，会提示先停止现有服务
-- 升级前遗留的空 `$HOME/.st_run.lock` 目录会在确认没有现有服务后自动清理。新的 `$HOME/.st_run.flock` 是持久锁文件，文件存在不代表服务正在运行，无需手动删除
-- 划掉后台不一定代表全部服务已停止，脚本会保留仍在运行会话的互斥保护，避免重复启动
+- **升级旧菜单**可选择 `6. 脚本管理` → `1. 菜单脚本更新`。如果菜单无法打开，请重新执行上方安装命令。无需修改 `$HOME/.env`。
+- **防止重复启动**依靠系统运行锁。若服务仍在后台运行，请先将它停止。服务及其子进程退出后，系统会自动释放锁，无需删除 `$HOME/.st_run.flock`。
+- **恢复配置**可进入 `3. 酒馆配置`，选择 `3. 恢复启动文件` 或 `4. 恢复配置文件`，分别使用同目录中的 `start.sh.bak` 或 `config.yaml.bak`。首次通过菜单修改局域网监听时会保留一份配置备份。
 
 ### 🧩 可用插件列表
 
@@ -264,12 +272,14 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 
 | 备份类型 | 包含内容 | 使用场景 |
 |:--------|:--------|:--------|
-| **用户数据备份** | 角色卡、聊天记录、配置文件（`data` 和 `public` 目录） | 日常备份、数据迁移、设备更换 |
+| **用户数据备份** | 角色卡、聊天记录、用户设置和插件（`data` 和 `public` 目录，不含根目录的 `config.yaml`） | 日常备份、数据迁移、设备更换 |
 | **完整本体备份** | 整个 SillyTavern 目录（含插件与自定义修改，不含 node_modules 依赖） | 系统完整备份、环境迁移 |
 
 **备份文件存储位置**：`/storage/emulated/0/SillyTavern/`（手机「SillyTavern」文件夹）
 
 **安全恢复机制：**
+- 导出时会拒绝包含符号链接的内容，以免打包目录外文件。完整备份会跳过 `node_modules` 目录内的依赖链接。
+- 恢复时仅替换真实目录。如果目标是普通文件或符号链接，请先核实路径并自行备份。
 - 🧪 恢复前自动校验压缩包完整性，损坏备份直接中止
 - 📦 先解压到临时目录并验证目录结构；替换失败时整组回滚，回滚失败会保留副本并显示位置
 - 💡 本体备份不含依赖，恢复后首次启动会自动安装（需联网）
@@ -305,9 +315,9 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 - 🔄 支持通过「更新酒馆」回到最新 release 分支
 
 **智能依赖管理：**
-- 🔧 版本切换后自动清理旧依赖
+- 🔧 版本切换后使用 npm 安装目标版本所需依赖
 - 🧪 切换代码前检查目标版本的 Node.js 要求，不兼容时保留当前代码与依赖
-- ♻️ 三次重试机制确保依赖安装成功
+- ♻️ 安装最多尝试 3 次，若失败请查看终端错误信息
 - 📦 失败时提供修复建议和指引
 
 ---
@@ -453,7 +463,7 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 1. **备份重要数据**（如需保留）
 2. 进入主菜单，选择 `6. 脚本管理`
 3. 选择 `3. 一键卸载酒馆`
-4. 确认操作后，脚本会自动清理所有相关文件
+4. 确认后会删除酒馆目录、菜单、安装脚本和内存设置，并清理菜单自启动项。手机共享存储中的备份和主目录的 `.env` 会保留。
 5. 卸载 Termux 应用（可选）
 
 ⚠️ **注意**：卸载操作不可逆，请务必先备份重要数据！
@@ -464,7 +474,7 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 <details>
 <summary><b>Q9：更新 SillyTavern 会丢失我的数据吗？</b></summary>
 
-**A：** 不会。更新操作仅更新程序代码和依赖包，不会影响 `data` 目录中的用户数据（角色卡、聊天记录、配置文件等）。但为了安全起见，建议在大版本更新前进行一次备份。
+**A：** “更新酒馆”会从 `origin/release` 快进更新代码并检查依赖。若检测到未提交的代码修改、无法快进的本地提交或会被覆盖的文件，更新会停止。请先备份用户数据，再检查终端提示，保存自己的改动后重试。
 </details>
 
 <details>
@@ -479,7 +489,7 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 
 ⚠️ **注意事项**：
 - 切换前建议先备份数据
-- 切换版本会丢失未提交的文件修改
+- 存在未提交的代码修改时会暂停切换，请先提交或另存改动
 - 需要良好的网络连接以安装依赖
 - 如需回到最新版本，使用「更新酒馆」功能
 </details>
@@ -501,16 +511,16 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 ### 🚀 启动与 API 配置
 
 <details>
-<summary><b>Q12：如何单独启动酒馆？</b></summary>
+<summary><b>Q12：旧版用户如何升级菜单？</b></summary>
 
-**A：** 通过主菜单的 `1. 启动酒馆` 单独启动 SillyTavern。若旧版脚本已开启关联启动，请先进入 `3. 酒馆配置` → `3. 关联启动配置` → `2. 关闭关联启动`。
+**A：** 在 `6. 脚本管理` 中选择 `1. 菜单脚本更新`，更新完成后直接选择 `1. 启动酒馆`。主菜单的 `2. 更新酒馆` 用于更新 SillyTavern 本体。
 
 </details>
 
 <details>
-<summary><b>Q13：启动时提示旧的关联服务找不到，怎么办？</b></summary>
+<summary><b>Q13：提示已有服务仍在运行，怎么办？</b></summary>
 
-**A：** 如您仍在使用带关联启动选项的旧版脚本，请在主菜单选择 `3. 酒馆配置` → `3. 关联启动配置` → `2. 关闭关联启动`，再选择 `1. 启动酒馆`。无需安装旧的配套服务。
+**A：** 返回启动酒馆的 Termux 会话，按 `Ctrl+C` 停止服务。确认其他安装或维护操作已经结束后重试。即使锁文件仍在，也无需手动删除。
 
 </details>
 
@@ -527,7 +537,6 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 <summary><b>Q15：脚本是否支持自定义配置？</b></summary>
 
 **A：** 支持。高级用户可以通过以下方式自定义：
-- 编辑 `$HOME/.env` 文件修改环境变量
 - 编辑 `$HOME/SillyTavern/config.yaml` 自定义 SillyTavern 配置
 - 修改 `$HOME/Menu.sh` 添加自定义菜单选项
 
@@ -539,11 +548,9 @@ curl -O https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/h
 <details>
 <summary><b>Q16：更新脚本会影响我的本地配置吗？</b></summary>
 
-**A：** 不会。脚本更新机制已重构：
+**A：** 菜单自更新只会替换通过版本和语法校验的 `Install.sh`、`Menu.sh`。如果直接改过这些脚本，请先另存一份。下载或校验失败的文件会保留原版，之后可以再次检查更新。
 
-- 更新只替换 `Install.sh` 和 `Menu.sh` 脚本文件，**不再覆盖 `$HOME/.env`**，本地配置会保留
-- 版本号以脚本文件本体为准：某个脚本下载失败时不会误标记为已更新，下次检查会自动重试
-- 脚本采用「临时文件 + 原子替换」方式自更新，不会出现更新到一半损坏脚本的情况
+仓库中的 `.env` 只提供远程版本号和资源链接。安装、启动、更新和卸载均不依赖主目录中的 `$HOME/.env`。内存限制和酒馆配置分别保存在 `$HOME/.st-memory-limit` 和 `$HOME/SillyTavern/config.yaml`。
 </details>
 
 ---
@@ -648,7 +655,7 @@ Bug 报告<br>功能请求<br>公开讨论
 
 ### 回归测试
 
-测试在 Linux/WSL 的私有临时目录运行，不操作真实酒馆数据。需要 Python、Bash、Git、Node.js、npm 和 unzip；YAML 回归还需一个已有的 `yaml` 包，可使用酒馆已安装的依赖：
+测试在 Linux/WSL 的私有临时目录运行，不操作真实酒馆数据。请以普通用户运行，准备 Python 3、Bash、Git、Node.js、npm、GNU coreutils、findutils、flock 和 unzip。测试使用本地 Git 仓库与模拟下载，npm 在离线模式运行。YAML 回归还需一个已有的 `yaml` 包，可使用酒馆已安装的依赖：
 
 ```bash
 ST_REVIEW_YAML_DIR="$HOME/SillyTavern/node_modules/yaml" python3 -m unittest discover -s tests -v

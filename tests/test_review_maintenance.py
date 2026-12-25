@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import unittest
+import zipfile
 
 import test_safety
 
@@ -67,6 +68,7 @@ git() {
             result = self.harness.run_bash('import_tavern_data', '1\ny')
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn('恢复成功', result.stdout)
+            self.assertFalse(list(self.home.glob('.st_restore.*')))
             self.assertEqual(os.fstat(writer.fileno()).st_nlink, 1)
             writer.write(' still saved')
             writer.flush()
@@ -84,6 +86,90 @@ git() {
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertEqual((self.tavern / 'node_modules/example/index.js').read_text(), 'keep')
                 self.assertFalse((self.home / 'calls').exists())
+                self.assertFalse(list(self.home.glob('.st_restore.*')))
+
+    def test_restore_holds_lock_before_extraction_and_releases_afterwards(self):
+        self.harness.data_archive()
+        self.harness.full_archive()
+        for kind in ('data', 'full'):
+            with self.subTest(kind=kind):
+                result = self.harness.run_bash(r'''
+unzip() {
+    if [[ "$1" == -o ]] && flock -n "$TEST_HOME/.st_run.flock" true; then
+        return 1
+    fi
+    command unzip "$@"
+}
+''' + f'import_tavern_{kind}', '1\ny')
+                self.assertIn('恢复成功', result.stdout, result.stderr)
+                self.assertFalse(list(self.home.glob('.st_restore.*')))
+                with (self.home / '.st_run.flock').open('a') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_legacy_restore_lock_leaves_no_extracted_copy(self):
+        self.harness.full_archive()
+        existing = self.home / '.st_restore.lock'
+        existing.mkdir()
+        result = self.harness.run_bash('import_tavern_full', '1\ny')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(list(self.home.glob('.st_restore.*')), [existing])
+        self.harness.assert_old_data()
+
+    def test_restore_rejects_regular_files_and_symlinks_at_destination(self):
+        self.harness.full_archive()
+        self.harness.data_archive()
+        for kind, target in [('data', self.tavern / 'public'), ('data', self.tavern / 'data'),
+                             ('full', self.tavern)]:
+            original = target.rename(self.home / ('saved-' + target.name))
+            for replacement in (None, original, self.home / 'missing'):
+                with self.subTest(target=target, replacement=replacement):
+                    if replacement is None:
+                        test_safety.put(target, 'unrelated file')
+                    else:
+                        target.symlink_to(replacement, target_is_directory=True)
+                    result = self.harness.run_bash(f'import_tavern_{kind}', '1\ny')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertFalse(list(self.home.glob('.st_restore.*')))
+                    if replacement is None:
+                        self.assertEqual(target.read_text(), 'unrelated file')
+                    else:
+                        self.assertEqual(target.readlink(), replacement)
+                    target.unlink()
+            original.rename(target)
+            self.harness.assert_old_data()
+
+    def test_export_rejects_links_before_running_zip(self):
+        external = self.home / 'outside'
+        test_safety.put(external / 'private.txt', 'keep private')
+        (self.tavern / 'data/linked').symlink_to(external, target_is_directory=True)
+        for kind in ('data', 'full'):
+            with self.subTest(kind=kind):
+                result = self.harness.run_bash(
+                    'zip() { touch "$TEST_HOME/zip-called"; return 1; }; export_tavern_' + kind)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((self.home / 'zip-called').exists())
+                self.assertFalse(list(self.harness.backup.glob('*.zip')))
+
+    def test_full_export_skips_dependency_links(self):
+        binaries = self.tavern / 'node_modules/.bin'
+        binaries.mkdir(parents=True)
+        (binaries / 'example').symlink_to(self.tavern / 'server.js')
+        result = self.harness.run_bash('export_tavern_full')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        with zipfile.ZipFile(next(self.harness.backup.glob('*.zip'))) as backup:
+            self.assertIn('SillyTavern/server.js', backup.namelist())
+            self.assertNotIn('SillyTavern/node_modules/.bin/example', backup.namelist())
+
+    def test_full_export_rejects_incomplete_or_unrelated_installations(self):
+        (self.tavern / 'server.js').unlink()
+        for problem in ('missing server', 'wrong package'):
+            with self.subTest(problem=problem):
+                if problem == 'wrong package':
+                    test_safety.put(self.tavern / 'server.js', 'code')
+                    test_safety.put(self.tavern / 'package.json', '{"name":"other"}')
+                result = self.harness.run_bash('export_tavern_full')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(list(self.harness.backup.glob('*.zip')))
 
     def test_maintenance_lock_is_released_after_failure(self):
         result = self.harness.run_bash('pkg() { return 1; }; fix_dependencies')
@@ -100,6 +186,32 @@ git() {
         self.assertEqual(self.git('rev-parse', 'HEAD'), original)
         self.assertEqual((self.tavern / 'node_modules/working-dependency/index.js').read_text(), 'preserve')
         self.assertNotIn('EBADENGINE', result.stderr)
+
+    def test_switch_preserves_custom_changes(self):
+        original, _ = self.versions('>=1')
+        test_safety.put(self.tavern / 'server.js', '// custom changes\n')
+        result = self.harness.run_bash(self.npm_override() + '\nswitch_tavern_version', 'y1\ny')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('未提交', result.stdout)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), original)
+        self.assertEqual((self.tavern / 'server.js').read_text(), '// custom changes\n')
+
+    def test_switch_protects_ignored_files_even_when_the_target_tracks_them(self):
+        original, target = self.versions('>=1')
+        self.git('switch', '--detach', target)
+        self.git('add', '-f', 'data/old.txt')
+        self.git('commit', '-m', 'tracked file in target')
+        self.git('tag', '-f', 'v-target')
+        self.git('switch', 'release')
+        test_safety.put(self.tavern / 'data/old.txt', 'my private data')
+        result = self.harness.run_bash(self.npm_override() + r'''
+check_tag_node_compatibility() { return 0; }
+switch_tavern_version
+''', '1\ny')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('版本切换失败', result.stdout)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), original)
+        self.assertEqual((self.tavern / 'data/old.txt').read_text(), 'my private data')
 
     def test_compatible_tag_can_switch_and_install_with_real_offline_npm(self):
         _, target = self.versions('>=1')

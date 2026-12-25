@@ -18,9 +18,19 @@ NC='\033[0m'
 
 # ==== 版本与远程资源 ====
 # 菜单版本号用于数值比较，发布更新时递增。
-MENU_VERSION=2026101604
-UPDATE_DATE="2026-10-16"
+MENU_VERSION=2026122501
+UPDATE_DATE="2026-12-25"
 UPDATE_CONTENT="
+===============================================
+SillyTavern-Termux 更新日志 2026-12-25
+===============================================
+
+  ● 启动只运行 SillyTavern，旧版设置无需手动修改
+  ● 配置菜单精简为四项，恢复文件前检查备份并保留原文件直至替换成功
+  ● 重装时升级过旧的菜单，安装与卸载均保留用户主目录的 .env
+  ● 更新酒馆前检查本地修改，依赖安装重试不再清空 npm 缓存
+  ● 加强备份与恢复的路径检查，运行时拒绝并发恢复
+
 ===============================================
 SillyTavern-Termux 更新日志 2026-10-16
 ===============================================
@@ -115,8 +125,6 @@ QQ_GROUP_2="1039656113"
 QQ_GROUP_2_LINK="https://qm.qq.com/q/jgakXZz3Xi"
 
 # ==== 通用函数 ====
-get_version() { [ -f "$1" ] && grep -E "^$2=" "$1" | head -n1 | cut -d'=' -f2 | tr -d '\r'; }
-get_env_value() { [ -f "$1" ] && grep -E "^$2=" "$1" | head -n1 | cut -d'=' -f2- | tr -d '\r' | xargs; }
 press_any_key() { echo -e "${CYAN}${BOLD}>> 按任意键返回菜单...${NC}"; IFS= read -r -n1 -s || true; }
 
 # 调用者必须是子 Shell；描述符随退出关闭，维护期间阻止启动与其他维护。
@@ -145,7 +153,7 @@ acquire_maintenance_lock() {
         exec {maintenance_fd}>&-
         return 1
     fi
-    if [ -d "$HOME/SillyTavern" ] && running_pid=$(find_running_st_service 2 "$BASHPID"); then
+    if [ -d "$HOME/SillyTavern" ] && running_pid=$(find_running_st_service); then
         echo -e "${YELLOW}${BOLD}>> 检测到运行服务 PID=${running_pid}，请先停止后维护。${NC}"
         exec {maintenance_fd}>&-
         return 1
@@ -168,7 +176,7 @@ set_memory_limit() (
 migrate_memory_limit() {
     local start="$HOME/SillyTavern/start.sh" legacy
     [ -f "$start" ] || return 0
-    legacy=$(sed -n 's/^[[:space:]]*node --max-old-space-size=\([0-9][0-9]*\) "server.js" "\$@"[[:space:]]*$/\1/p' "$start" | head -n1)
+    legacy=$(sed -n 's/^[[:space:]]*node --max-old-space-size=\([0-9][0-9]*\) "server\.js" "\$@"[[:space:]]*$/\1/p' "$start" | head -n1)
     [ -n "$legacy" ] || return 0
     if [ ! -f "$HOME/.st-memory-limit" ]; then
         set_memory_limit "$legacy" || {
@@ -176,7 +184,9 @@ migrate_memory_limit() {
             return 1
         }
     fi
-    sed -i 's/node --max-old-space-size=[0-9][0-9]* "server.js" "\$@"/node "server.js" "\$@"/' "$start"
+    # 更新前先保留已提交到旧版本的内存设置，避免提前修改干净的工作树。
+    [ "${1:-}" = save-only ] && return 0
+    sed -Ei 's/^([[:space:]]*node )--max-old-space-size=[0-9]+ ("server\.js" "\$@"[[:space:]]*)$/\1\2/' "$start"
 }
 
 apply_memory_limit() {
@@ -189,13 +199,34 @@ apply_memory_limit() {
     export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=$((10#$limit))"
 }
 
+# 备份与恢复都先写同目录临时文件，避免复制失败时截断原文件。
+copy_config_file() (
+    local source="$1" target="$2" tmp
+    [ -f "$source" ] && [ -s "$source" ] && [ ! -L "$source" ] || return 1
+    if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
+        return 1
+    fi
+    tmp=$(mktemp "${target}.copy.XXXXXX") || return 1
+    trap 'rm -f -- "$tmp"' EXIT
+    cp -p -- "$source" "$tmp" && mv -fT -- "$tmp" "$target"
+)
+
+restore_config_file() {
+    local name="$1" target="$HOME/SillyTavern/$1"
+    if ! copy_config_file "${target}.bak" "$target"; then
+        echo -e "${RED}${BOLD}>> 无法恢复 $name，请检查 ${name}.bak 备份、文件类型和目录权限。${NC}"
+        return 1
+    fi
+    echo -e "${GREEN}${BOLD}>> 已从 ${name}.bak 恢复 $name，下次启动生效。${NC}"
+}
+
 set_lan_listen() (
     local mode="$1" config="$HOME/SillyTavern/config.yaml" tmp
     [[ "$mode" = true || "$mode" = false ]] || return 1
     [ -f "$config" ] && [ ! -L "$config" ] || return 1
     tmp=$(mktemp "${config}.lan.XXXXXX") || return 1
     trap 'rm -f -- "$tmp"' EXIT
-    node --input-type=commonjs - "$config" "$tmp" "$mode" <<'JS'
+    node --input-type=commonjs - "$config" "$tmp" "$mode" <<'JS' || return 1
 const fs = require('fs');
 const path = require('path');
 try {
@@ -225,21 +256,28 @@ try {
     process.exit(1);
 }
 JS
-    [ "$?" -eq 0 ] && mv -fT -- "$tmp" "$config"
+    if [ ! -f "${config}.bak" ]; then
+        copy_config_file "$config" "${config}.bak" || return 1
+    fi
+    mv -fT -- "$tmp" "$config"
 )
 
 check_tag_node_compatibility() (
-    local target_package npm_root
+    local target_package npm_root npm_cli
     target_package=$(mktemp "$HOME/.st_version_package.XXXXXX") || return 1
     trap 'rm -f -- "$target_package"' EXIT
     git show "refs/tags/$1:package.json" > "$target_package" || return 1
     npm_root=$(npm root -g) || return 1
-    node --input-type=commonjs - "$target_package" "$npm_root/npm/package.json" <<'JS'
+    npm_cli=$(type -P npm) || npm_cli=""
+    node --input-type=commonjs - "$target_package" "$npm_root/npm/package.json" "$npm_cli" <<'JS'
 const fs = require('fs');
 const { createRequire } = require('module');
 try {
-    const semver = createRequire(process.argv[3])('semver');
-    const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+    // npm 的全局安装前缀可能与它自身所在的目录不同。
+    const [, , target, globalPackage, cli] = process.argv;
+    const npmPath = fs.existsSync(globalPackage) ? globalPackage : fs.realpathSync(cli);
+    const semver = createRequire(npmPath)('semver');
+    const pkg = JSON.parse(fs.readFileSync(target, 'utf8'));
     const required = pkg.engines && pkg.engines.node;
     if (required && !semver.satisfies(process.versions.node, required)) {
         throw new Error(`当前 Node.js ${process.versions.node} 不满足目标版本要求 ${required}`);
@@ -252,12 +290,40 @@ JS
 )
 
 # ==== 下载与文件校验（与安装脚本保持一致）====
+# 只解析独立的十进制版本号。拒绝重复字段和超长数字，不执行清单内容。
+valid_version() {
+    [[ "$1" =~ ^[1-9][0-9]{0,17}$ ]]
+}
+
+get_version() {
+    local value
+    [ -f "$1" ] || return 1
+    value=$(grep "^$2=" "$1") || return 1
+    value=${value#*=}
+    value=${value%$'\r'}
+    valid_version "$value" || return 1
+    printf '%s\n' "$value"
+}
+
+# 同一操作中连续访问 GitHub 时，从上一条命令结束起至少间隔 10 秒。
+github_ready_at=0
+github_request() {
+    local delay=$((github_ready_at - SECONDS)) status=0
+    if (( delay > 0 )); then
+        echo -e "${CYAN}${BOLD}>> 等待 $delay 秒后继续访问 GitHub…${NC}" >&2
+        sleep "$delay" || return 1
+    fi
+    "$@" || status=$?
+    github_ready_at=$((SECONDS + 10))
+    return "$status"
+}
+
 download_resource() {
     local url="$1" output="$2" max_seconds="${3:-120}" progress="${4:-silent}"
     local -a display_args=(--silent --show-error)
     [ "$progress" = "progress" ] && display_args=(--progress-bar)
-    curl -fL "${display_args[@]}" --connect-timeout 10 --max-time "$max_seconds" \
-        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 2 \
+    github_request curl -fL "${display_args[@]}" --connect-timeout 10 --max-time "$max_seconds" \
+        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 10 \
         -o "$output" "$url"
 }
 
@@ -267,15 +333,11 @@ validate_resource() {
     case "$kind" in
         menu|install)
             bash -n "$file" || return 1
-            if [ "$kind" = "menu" ]; then
-                version=$(sed -n 's/^MENU_VERSION=\([0-9][0-9]*\)$/\1/p' "$file" | head -n1)
-            else
-                version=$(sed -n 's/^INSTALL_VERSION=\([0-9][0-9]*\)$/\1/p' "$file" | head -n1)
+            version=$(get_version "$file" "${kind^^}_VERSION") || return 1
+            if [ "$kind" = menu ] && [ "$version" -lt "${MIN_MENU_VERSION:-1}" ]; then
+                return 1
             fi
-            [ -n "$version" ] && { [ -z "$expected" ] || [ "$version" = "$expected" ]; }
-            ;;
-        env)
-            bash -n "$file" && grep -qE "^START_MODE=[\"']?[12][\"']?[[:space:]]*(#.*)?$" "$file"
+            [ -z "$expected" ] || [ "$version" = "$expected" ]
             ;;
         font)
             node - "$file" <<'JS'
@@ -352,20 +414,49 @@ validate_archive_paths() {
     done <<< "$entries"
 }
 
+validate_tavern_installation() {
+    local directory="$1" file
+    [[ -d "$directory" && ! -L "$directory" ]] || return 1
+    for file in "$directory/server.js" "$directory/package.json"; do
+        [[ -f "$file" && -s "$file" && ! -L "$file" ]] || return 1
+    done
+    node - "$directory/package.json" <<'JS'
+const fs = require('fs');
+try {
+    const pkg = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+    if (pkg.name !== 'sillytavern') process.exit(1);
+} catch { process.exit(1); }
+JS
+}
+
 validate_restore_tree() {
     local root="$1" kind="$2" links
     links=$(find "$root" -type l -print -quit) || return 1
     [ -z "$links" ] || return 1
     if [ "$kind" = "full" ]; then
-        [ -d "$root/SillyTavern" ] && [ ! -L "$root/SillyTavern" ] \
-            && [ -s "$root/SillyTavern/server.js" ] \
-            && [ -s "$root/SillyTavern/package.json" ] || return 1
-        node -e 'const fs=require("fs");
-try { const p=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));
-if(p.name!=="sillytavern") process.exit(1); } catch { process.exit(1); }' \
-            "$root/SillyTavern/package.json" || return 1
+        validate_tavern_installation "$root/SillyTavern"
     else
         [ -d "$root/data" ] || [ -d "$root/public" ] || return 1
+    fi
+}
+
+# 只允许创建目录或替换已有的实体目录，包括失效链接在内的其他路径均保留。
+check_restore_targets() {
+    local target
+    for target in "$@"; do
+        if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
+            printf '%b>> 目标不是实体目录，已中止恢复：%s%b\n' "$RED$BOLD" "$target" "$NC"
+            return 1
+        fi
+    done
+}
+
+# 在导入子 Shell 中持锁到替换结束，锁冲突时不解压整份备份。
+acquire_restore_lock() {
+    acquire_maintenance_lock || return 1
+    if [[ -e "$HOME/.st_restore.lock" || -L "$HOME/.st_restore.lock" ]]; then
+        echo -e "${YELLOW}${BOLD}>> 检测到已有恢复操作。若已停止，请检查恢复锁目录：$HOME/.st_restore.lock${NC}"
+        return 1
     fi
 }
 
@@ -375,9 +466,12 @@ commit_restore() (
     local restore_lock="$HOME/.st_restore.lock"
     shift 2
     local -a names=("$@") saved=() installed=()
-    local maintenance_fd
-    acquire_maintenance_lock || return 1
+    # 沿用导入流程已获取的维护锁，提交前再次确认目标类型。
+    [ -n "${maintenance_fd:-}" ] || return 1
     [ -d "$target_root" ] && [ ! -L "$target_root" ] || return 1
+    for name in "${names[@]}"; do
+        check_restore_targets "$target_root/$name" || return 1
+    done
     device=$(stat -c %d "$staged_root") || return 1
     if [ "$(stat -c %d "$target_root")" != "$device" ]; then
         echo -e "${RED}${BOLD}>> 恢复目录不在同一文件系统，已中止替换，请先检查目录位置。${NC}"
@@ -390,6 +484,8 @@ commit_restore() (
         echo -e "${CYAN}${BOLD}>> 若恢复已停止，请检查并清理恢复锁目录：${restore_lock}${NC}"
         return 1
     fi
+    # 由 EXIT 陷阱间接调用。
+    # shellcheck disable=SC2317
     rollback_restore() {
         for ((i=${#installed[@]}-1; i>=0; i--)); do
             name="${installed[$i]}"
@@ -404,9 +500,12 @@ commit_restore() (
             fi
         done
     }
+    # 由 EXIT 陷阱间接调用。
+    # shellcheck disable=SC2317
     finish_restore() {
         local status=$?
-        trap - EXIT INT TERM
+        trap - EXIT
+        trap '' INT TERM HUP
         if [ "$committed" -eq 0 ]; then
             rollback_restore
             if [ "$rollback_failed" -eq 1 ]; then
@@ -422,9 +521,10 @@ commit_restore() (
         rmdir -- "$restore_lock" 2>/dev/null || true
         exit "$status"
     }
-    trap finish_restore EXIT
+    trap 'finish_restore' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    trap 'exit 129' HUP
     for name in "${names[@]}"; do
         [ -d "$staged_root/$name" ] && [ ! -L "$staged_root/$name" ] || return 1
         if [ -e "$target_root/$name" ] || [ -L "$target_root/$name" ]; then
@@ -444,7 +544,8 @@ commit_restore() (
 )
 
 create_backup() (
-    local filename="$1" destination="$2" tmp archive
+    local filename="$1" destination="$2" tmp archive dep links
+    local -a exclusions=()
     shift 2
     for dep in zip unzip; do
         if ! command -v "$dep" >/dev/null 2>&1; then
@@ -452,12 +553,25 @@ create_backup() (
             return 1
         fi
     done
+    # zip -r 默认跟随链接。仅检查将要导出的内容，跳过本体依赖中的常规链接。
+    if [ "$1" = SillyTavern ]; then
+        if ! validate_tavern_installation SillyTavern; then
+            echo -e "${RED}${BOLD}>> 无法校验酒馆本体，请检查 server.js、package.json 和 Node.js，已中止导出。${NC}"
+            return 1
+        fi
+        exclusions=(-x "SillyTavern/node_modules/*")
+    fi
+    if ! links=$(find "$@" -path SillyTavern/node_modules -type d -prune -o -type l -print -quit) ||
+       [ -n "$links" ]; then
+        echo -e "${RED}${BOLD}>> 备份目录包含符号链接或无法读取，已中止导出。${NC}"
+        return 1
+    fi
     tmp=$(mktemp -d "$HOME/.st_backup.XXXXXX") || return 1
     trap 'rm -rf -- "$tmp"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     archive="$tmp/$filename"
-    if ! zip -r "$archive" "$@" || ! unzip -t "$archive" >/dev/null 2>&1; then
+    if ! zip -r "$archive" "$@" "${exclusions[@]}" || ! unzip -t "$archive" >/dev/null 2>&1; then
         echo -e "${RED}${BOLD}>> 备份打包或校验失败，未生成可用备份，请检查日志或存储空间。${NC}"
         return 1
     fi
@@ -540,7 +654,7 @@ check_storage_permission() {
             return 1
         else
             termux-setup-storage
-            echo -e "${CYAN}${BOLD}>> 请在弹出的窗口中点击“允许”授权，正在等待授权结果...${NC}"
+            echo -e "${CYAN}${BOLD}>> 请在弹出的窗口中点击「允许」授权，正在等待授权结果...${NC}"
             max_wait_time=15
             for ((i=0; i<max_wait_time; i++)); do
                 [ -d "$STORAGE_DIR" ] && break
@@ -561,26 +675,20 @@ check_storage_permission() {
 
 # ==== SillyTavern 依赖安装（需在 SillyTavern 目录下调用）====
 install_st_deps() {
-    local retry_count=0 max_retries=3 required_node
+    local attempt required_node
     required_node=$(node -p 'const p=JSON.parse(require("fs").readFileSync("package.json", "utf8")); (p.engines && p.engines.node) || "未指定"') || {
         echo -e "${RED}${BOLD}>> 无法读取酒馆运行环境要求，已中止依赖安装。${NC}"
         return 1
     }
     echo -e "${CYAN}${BOLD}>> 当前 Node.js：$(node -v)，酒馆版本要求：${required_node}${NC}"
-    while [ $retry_count -lt $max_retries ]; do
-        if [ $retry_count -eq 0 ]; then
-            echo -e "${CYAN}${BOLD}>> 正在安装 SillyTavern 依赖，请耐心等待…${NC}"
-        else
-            echo -e "${YELLOW}${BOLD}>> 重试安装依赖（第 $retry_count 次）…${NC}"
-        fi
+    for attempt in 1 2 3; do
+        echo -e "${CYAN}${BOLD}>> 正在安装 SillyTavern 依赖（第 $attempt/3 次）…${NC}"
         if NODE_ENV=production npm install --engine-strict --no-audit --no-fund --loglevel=error --omit=dev --prefer-offline; then
             return 0
         fi
-        retry_count=$((retry_count + 1))
-        if [ $retry_count -lt $max_retries ]; then
-            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，正在清理缓存并准备重试…${NC}"
-            [ -d node_modules ] && rm -rf node_modules
-            [ -d "$HOME/.npm/_cacache" ] && npm cache clean --force
+        # 保留可用模块和共享缓存，避免网络错误时扩大下载量。
+        if [ "$attempt" -lt 3 ]; then
+            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，3 秒后重试…${NC}"
             sleep 3
         fi
     done
@@ -594,53 +702,28 @@ install_st_deps() {
 # 内核锁被进程继承并随最后一个文件描述符关闭而释放；锁文件保持固定 inode。
 # 再检查同一安装目录中的实际服务，兼容旧版启动及未继承锁的残留子进程。
 find_running_st_service() {
-    local mode="$1" owner_pid="$2" tavern_dir proxy_dir="" proc pid cwd executable arg npm_cli start_arg
+    local proc executable arg npm_cli start_arg
     local -a args
-    tavern_dir=$(cd "$HOME/SillyTavern" && pwd -P) || return 1
-    if [ "$mode" = "2" ] && [ -d "$HOME/Gemini-CLI-Termux" ]; then
-        proxy_dir=$(cd "$HOME/Gemini-CLI-Termux" && pwd -P) || return 1
-    fi
     for proc in /proc/[0-9]*; do
-        pid=${proc##*/}
-        if [ "$pid" = "$owner_pid" ] || [ "$pid" = "$BASHPID" ]; then
-            continue
-        fi
-        cwd=$(readlink -- "$proc/cwd" 2>/dev/null) || continue
-        [ "$cwd" = "$tavern_dir" ] || { [ -n "$proxy_dir" ] && [ "$cwd" = "$proxy_dir" ]; } || continue
-        args=()
+        # 直接比较目录的设备号和 inode，避免为每个进程派生 readlink。
+        [[ "$proc/cwd" -ef "$HOME/SillyTavern" ]] || continue
         { mapfile -d '' -t args < "$proc/cmdline"; } 2>/dev/null || continue
         [ "${#args[@]}" -gt 0 ] || continue
         executable=${args[0]##*/}
-        if [ "$cwd" = "$tavern_dir" ]; then
-            case "$executable" in
-                node|nodejs|npm|bash|sh)
-                    for arg in "${args[@]:1}"; do
-                        case "${arg##*/}" in
-                            server.js|start.sh)
-                                echo "$pid"; return 0 ;;
-                        esac
-                    done
-                    # npm start / npm run start 可能由 node 执行 npm-cli.js。
-                    npm_cli=0; start_arg=0
-                    for arg in "${args[@]:1}"; do
-                        [ "${arg##*/}" = "npm-cli.js" ] && npm_cli=1
-                        [ "$arg" = "start" ] && start_arg=1
-                    done
-                    if [ "$start_arg" -eq 1 ] && { [ "$executable" = "npm" ] || [ "$npm_cli" -eq 1 ]; }; then
-                        echo "$pid"; return 0
-                    fi
-                    ;;
+        case "$executable" in
+            node|nodejs|npm|bash|sh) ;;
+            *) continue ;;
+        esac
+        npm_cli=0; start_arg=0
+        for arg in "${args[@]:1}"; do
+            case "${arg##*/}" in
+                server.js|start.sh) echo "${proc##*/}"; return 0 ;;
+                npm-cli.js) npm_cli=1 ;;
             esac
-        else
-            case "$executable" in
-                python|python3|python3.*)
-                    for arg in "${args[@]:1}"; do
-                        if [ "${arg##*/}" = "run.py" ]; then
-                            echo "$pid"; return 0
-                        fi
-                    done
-                    ;;
-            esac
+            [ "$arg" = start ] && start_arg=1
+        done
+        if [ "$start_arg" -eq 1 ] && { [ "$executable" = npm ] || [ "$npm_cli" -eq 1 ]; }; then
+            echo "${proc##*/}"; return 0
         fi
     done
     return 1
@@ -648,314 +731,222 @@ find_running_st_service() {
 
 start_tavern() (
     echo -e "\n${CYAN}${BOLD}==== 启动 SillyTavern ====${NC}"
-
-    # 依赖检测
+    local dep
     for dep in node npm git flock; do
-        if ! command -v $dep >/dev/null 2>&1; then
+        if ! command -v "$dep" >/dev/null 2>&1; then
             echo -e "${RED}${BOLD}>> 检测到缺失依赖：$dep，请先修复依赖环境。${NC}"
             [ "$dep" = "flock" ] && echo -e "${YELLOW}${BOLD}>> 也可运行 pkg install util-linux 安装启动锁依赖。${NC}"
-            press_any_key; return 1
+            return 1
         fi
     done
 
-    # 读取 START_MODE 变量
-    if [ -f "$HOME/.env" ]; then
-        if ! source "$HOME/.env"; then
-            echo -e "${RED}${BOLD}>> [错误] .env 配置加载失败，请检查文件语法。${NC}"
-            press_any_key; return 1
-        fi
+    if ! cd "$HOME/SillyTavern"; then
+        echo -e "${RED}${BOLD}>> 无法进入 SillyTavern 目录，请检查安装和目录权限。${NC}"
+        return 1
+    fi
+    local session_lock="$HOME/.st_run.flock" legacy_lock="$HOME/.st_run.lock" session_fd lock_status running_pid
+    local tavern_pid="" wake_locked=0
+    if [ -L "$session_lock" ] || { [ -e "$session_lock" ] && [ ! -f "$session_lock" ]; }; then
+        echo -e "${RED}${BOLD}>> 启动锁路径异常，请检查：${session_lock}${NC}"
+        return 1
+    fi
+    umask 077
+    if ! { exec {session_fd}>>"$session_lock"; } 2>/dev/null; then
+        echo -e "${RED}${BOLD}>> 无法打开启动锁文件，请检查主目录权限或存储空间。${NC}"
+        return 1
+    fi
+    if flock -n -E 75 "$session_fd"; then
+        :
     else
-        echo -e "${RED}${BOLD}>> [错误] 未找到 .env 配置文件。${NC}"
-        press_any_key; return
-    fi
-
-    # 验证 START_MODE 值
-    if [ -z "$START_MODE" ]; then
-        echo -e "${RED}${BOLD}>> [错误] START_MODE 变量未定义，请检查 .env 文件。${NC}"
-        press_any_key; return
-    fi
-
-    if [ "$START_MODE" != "1" ] && [ "$START_MODE" != "2" ]; then
-        echo -e "${RED}${BOLD}>> [错误] START_MODE 变量值无效: $START_MODE${NC}"
-        echo -e "${YELLOW}${BOLD}>> 有效值为: 1 (单独启动) 或 2 (关联启动)${NC}"
-        echo -e "${YELLOW}${BOLD}>> 请通过「酒馆配置 -> 关联启动配置」修改设置。${NC}"
-        press_any_key; return
-    fi
-
-    # SillyTavern 目录检测
-    if [ -d "$HOME/SillyTavern" ]; then
-        cd "$HOME/SillyTavern" || {
-            echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败，已中止启动。${NC}"
-            press_any_key; return 1
-        }
-        local session_lock="$HOME/.st_run.flock" legacy_lock="$HOME/.st_run.lock" session_fd lock_status running_pid
-        local session_owner="$BASHPID"
-        local proxy_pid="" tavern_pid="" wake_locked=0
-        if [ -L "$session_lock" ] || { [ -e "$session_lock" ] && [ ! -f "$session_lock" ]; }; then
-            echo -e "${RED}${BOLD}>> 启动锁路径异常，请检查：${session_lock}${NC}"
-            press_any_key; return 1
-        fi
-        umask 077
-        if ! { exec {session_fd}>>"$session_lock"; } 2>/dev/null; then
-            echo -e "${RED}${BOLD}>> 无法打开启动锁文件，请检查主目录权限或存储空间。${NC}"
-            press_any_key; return 1
-        fi
-        if flock -n -E 75 "$session_fd"; then
-            :
+        lock_status=$?
+        if [ "$lock_status" -eq 75 ]; then
+            echo -e "${YELLOW}${BOLD}>> 检测到已有启动会话或服务仍在运行，已取消重复启动。${NC}"
+            echo -e "${CYAN}${BOLD}>> 请返回原会话使用 Ctrl+C 停止服务，或结束 Termux 的全部会话后重试。${NC}"
         else
-            lock_status=$?
-            if [ "$lock_status" -eq 75 ]; then
-                echo -e "${YELLOW}${BOLD}>> 检测到已有启动会话或服务仍在运行，已取消重复启动。${NC}"
-                echo -e "${CYAN}${BOLD}>> 请返回原会话使用 Ctrl+C 停止服务，或结束 Termux 的全部会话后重试。${NC}"
-            else
-                echo -e "${RED}${BOLD}>> 无法获取系统启动锁，请检查目录权限或运行环境。${NC}"
-            fi
-            exec {session_fd}>&-
-            press_any_key; return 1
+            echo -e "${RED}${BOLD}>> 无法获取系统启动锁，请检查目录权限或运行环境。${NC}"
         fi
-        if running_pid=$(find_running_st_service "$START_MODE" "$session_owner"); then
-            echo -e "${YELLOW}${BOLD}>> 检测到现有服务仍在运行（PID：${running_pid}），已取消重复启动。${NC}"
-            echo -e "${CYAN}${BOLD}>> 请先停止现有服务后重试，无需手动删除启动锁。${NC}"
-            exec {session_fd}>&-
-            press_any_key; return 1
-        fi
-        if [ -e "$legacy_lock" ] || [ -L "$legacy_lock" ]; then
-            if [ ! -L "$legacy_lock" ] && [ -d "$legacy_lock" ] && rmdir -- "$legacy_lock" 2>/dev/null; then
-                echo -e "${CYAN}${BOLD}>> 已自动清理旧版残留启动锁，可以重新启动。${NC}"
-            else
-                echo -e "${RED}${BOLD}>> 旧版启动锁路径异常或目录非空，请检查：${legacy_lock}${NC}"
-                exec {session_fd}>&-
-                press_any_key; return 1
-            fi
-        fi
-        stop_session_process() {
-            local pid="$1" attempt
-            [ -n "$pid" ] || return 0
-            kill -TERM -- "-$pid" 2>/dev/null || true
-            for ((attempt=0; attempt<50; attempt++)); do
-                kill -0 -- "-$pid" 2>/dev/null || break
-                command sleep 0.1
-            done
-            if kill -0 -- "-$pid" 2>/dev/null; then
-                kill -KILL -- "-$pid" 2>/dev/null || true
-            fi
-            wait "$pid" 2>/dev/null || true
-        }
-        cleanup_session() {
-            local pid
-            for pid in "$tavern_pid" "$proxy_pid"; do
-                stop_session_process "$pid"
-            done
-            if [ "$wake_locked" -eq 1 ]; then
-                command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock
-            fi
-            # 不删除锁文件，也不显式解锁；残留子进程持有描述符时继续保护会话。
-            exec {session_fd}>&-
-        }
-        trap cleanup_session EXIT
-        trap 'exit 130' INT
-        trap 'exit 143' TERM
-        trap 'exit 129' HUP
-        migrate_memory_limit && apply_memory_limit || return 1
-        # 拿到锁之后才允许清理反代日志，避免重复启动干扰正在运行的服务。
-        LOG_FILE="$HOME/setup.log"
-        if [ -f "$LOG_FILE" ]; then
-            LOG_SIZE=$(stat -c%s "$LOG_FILE" 2>/dev/null || stat -f%z "$LOG_FILE" 2>/dev/null)
-            if [ "$LOG_SIZE" -gt 5242880 ]; then
-                echo -e "${YELLOW}${BOLD}>> 检测到日志文件超过 5MB，正在清理...${NC}"
-                if rm -f "$LOG_FILE" && touch "$LOG_FILE"; then
-                    echo -e "${GREEN}${BOLD}>> 日志文件已重置。${NC}"
-                else
-                    echo -e "${RED}${BOLD}>> 日志重置失败，请检查存储空间或目录权限。${NC}"
-                    return 1
-                fi
-            fi
-        fi
-        # 每个后台服务独占进程组，只清理本次会话创建的进程及其子进程。
-        set -m
-        if command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock; then
-            wake_locked=1
-        fi
-
-        # 根据 START_MODE 执行不同启动命令
-        if [ "$START_MODE" = "1" ]; then
-            echo -e "${CYAN}${BOLD}>> 启动模式: 单独启动 SillyTavern${NC}"
-            if [ -f "start.sh" ]; then
-                bash start.sh &
-            else
-                npm start &
-            fi
-            tavern_pid=$!
-            wait "$tavern_pid"
-        elif [ "$START_MODE" = "2" ]; then
-            echo -e "${CYAN}${BOLD}>> 启动模式: 关联启动 (反代服务 + SillyTavern)${NC}"
-
-            # 检测 Gemini-CLI-Termux 是否存在
-            if [ ! -d "$HOME/Gemini-CLI-Termux" ]; then
-                echo -e "${RED}${BOLD}>> [错误] 未检测到 Gemini-CLI-Termux 目录。${NC}"
-                echo -e "${YELLOW}${BOLD}>> 请先安装 Gemini-CLI-Termux 或切换到模式1启动。${NC}"
-                press_any_key; return 1
-            fi
-
-            # 检测 run.py 是否存在
-            if [ ! -f "$HOME/Gemini-CLI-Termux/run.py" ]; then
-                echo -e "${RED}${BOLD}>> [错误] 未找到 Gemini-CLI-Termux/run.py 文件。${NC}"
-                echo -e "${YELLOW}${BOLD}>> 请检查 Gemini-CLI-Termux 安装是否完整。${NC}"
-                press_any_key; return 1
-            fi
-
-            # 检测 Python 是否安装
-            if ! command -v python >/dev/null 2>&1; then
-                echo -e "${RED}${BOLD}>> [错误] 未检测到 Python，无法启动反代服务。${NC}"
-                echo -e "${YELLOW}${BOLD}>> 请先安装 Python: pkg install python${NC}"
-                press_any_key; return 1
-            fi
-
-            # 启动反代服务(后台运行，输出到日志)
-            echo -e "${CYAN}${BOLD}>> 正在启动 Gemini-CLI-Termux 反代服务...${NC}"
-            (cd "$HOME/Gemini-CLI-Termux" && python run.py) > "$LOG_FILE" 2>&1 &
-            proxy_pid=$!
-
-            # 等待反代服务启动
-            sleep 2
-
-            # 检测反代服务是否成功启动
-            if kill -0 "$proxy_pid" 2>/dev/null; then
-                echo -e "${GREEN}${BOLD}>> 反代服务已启动。${NC}"
-            else
-                echo -e "${YELLOW}${BOLD}>> 反代服务启动状态未知，请通过「关联启动配置 -> 查看反代日志」检查。${NC}"
-            fi
-
-            # 启动 SillyTavern
-            echo -e "${CYAN}${BOLD}>> 正在启动 SillyTavern...${NC}"
-            if [ -f "start.sh" ]; then
-                bash start.sh &
-            else
-                npm start &
-            fi
-            tavern_pid=$!
-            wait "$tavern_pid"
-
-            # SillyTavern 退出后同步关闭后台反代服务，避免进程残留
-            echo -e "${CYAN}${BOLD}>> SillyTavern 已停止，正在关闭反代服务...${NC}"
-            stop_session_process "$proxy_pid"
-            proxy_pid=""
-        fi
-
-        press_any_key
-    else
-        echo -e "${RED}${BOLD}>> 未检测到 SillyTavern 目录。${NC}"
-        sleep 2
+        exec {session_fd}>&-
+        return 1
     fi
+    if running_pid=$(find_running_st_service); then
+        echo -e "${YELLOW}${BOLD}>> 检测到现有服务仍在运行（PID：${running_pid}），已取消重复启动。${NC}"
+        echo -e "${CYAN}${BOLD}>> 请先停止现有服务后重试，无需手动删除启动锁。${NC}"
+        exec {session_fd}>&-
+        return 1
+    fi
+    if [ -e "$legacy_lock" ] || [ -L "$legacy_lock" ]; then
+        if [ ! -L "$legacy_lock" ] && [ -d "$legacy_lock" ] && rmdir -- "$legacy_lock" 2>/dev/null; then
+            echo -e "${CYAN}${BOLD}>> 已自动清理旧版残留启动锁，可以重新启动。${NC}"
+        else
+            echo -e "${RED}${BOLD}>> 旧版启动锁路径异常或目录非空，请检查：${legacy_lock}${NC}"
+            exec {session_fd}>&-
+            return 1
+        fi
+    fi
+    # 由 EXIT 陷阱间接调用。
+    # shellcheck disable=SC2317
+    stop_session_process() {
+        local pid="$1" attempt
+        [ -n "$pid" ] || return 0
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        for ((attempt=0; attempt<50; attempt++)); do
+            kill -0 -- "-$pid" 2>/dev/null || break
+            command sleep 0.1
+        done
+        if kill -0 -- "-$pid" 2>/dev/null; then
+            kill -KILL -- "-$pid" 2>/dev/null || true
+        fi
+        wait "$pid" 2>/dev/null || true
+    }
+    # 由 EXIT 陷阱间接调用。
+    # shellcheck disable=SC2317
+    cleanup_session() {
+        trap '' INT TERM HUP
+        stop_session_process "$tavern_pid"
+        if [ "$wake_locked" -eq 1 ] && command -v termux-wake-unlock >/dev/null 2>&1; then
+            termux-wake-unlock
+        fi
+        # 子进程仍持有描述符时继续保护会话，不删除锁文件。
+        exec {session_fd}>&-
+    }
+    trap 'cleanup_session' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    migrate_memory_limit && apply_memory_limit || return 1
+
+    # 为本次服务创建独立进程组，退出时只终止该组。
+    set -m
+    if command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock; then
+        wake_locked=1
+    fi
+    if [ -f start.sh ]; then
+        bash start.sh &
+    else
+        npm start &
+    fi
+    tavern_pid=$!
+    wait "$tavern_pid"
 )
 
 # =========================================================================
 # 2. 更新酒馆
 # =========================================================================
+prepare_version_change() {
+    # 只迁移旧菜单写入的内存参数，混有其他修改的 start.sh 保持原样。
+    if ! git diff --cached --quiet || ! git diff --quiet -- . ':(exclude)start.sh'; then
+        echo -e "${YELLOW}${BOLD}>> 检测到未提交的修改，请先提交或使用 git stash 保存后重试。${NC}"
+        return 1
+    fi
+    if git diff --quiet -- start.sh; then
+        migrate_memory_limit save-only
+    else
+        local original normalized
+        if [ ! -f start.sh ] || [ -L start.sh ] ||
+           ! original=$(git rev-parse --verify HEAD:start.sh) ||
+           ! normalized=$(set -o pipefail
+               sed -E 's/^([[:space:]]*node )--max-old-space-size=[0-9]+ ("server\.js" "\$@"[[:space:]]*)$/\1\2/' start.sh |
+                   git hash-object --path=start.sh --stdin) ||
+           [ "$normalized" != "$original" ] ||
+           ! migrate_memory_limit || ! git diff --quiet -- start.sh; then
+            echo -e "${YELLOW}${BOLD}>> start.sh 存在本地修改，请先检查并保存修改。${NC}"
+            return 1
+        fi
+    fi
+}
+
 update_tavern() (
     echo -e "\n${CYAN}${BOLD}==== 更新 SillyTavern ====${NC}"
-    local dependency_status=0 maintenance_fd
+    local maintenance_fd current_ref local_commit release_commit remote_commit
+    local remote_ref=refs/remotes/origin/release
+    local -a switch_args=(release)
     acquire_maintenance_lock || { press_any_key; return 1; }
-    migrate_memory_limit || { press_any_key; return 1; }
-    if [ -d "$HOME/SillyTavern" ]; then
-        cd "$HOME/SillyTavern" || {
-            echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败，已中止更新。${NC}"
-            press_any_key; return 1
-        }
-
-        if [ ! -d ".git" ]; then
-            echo -e "${RED}${BOLD}>> SillyTavern 目录不是有效的 Git 仓库。${NC}"
-            press_any_key
-            return
-        fi
-
-        echo -e "${CYAN}${BOLD}>> 正在检查远程更新...${NC}"
-
-        local_commit=$(git rev-parse HEAD 2>/dev/null)
-
-        if ! git fetch origin 2>/dev/null; then
-            echo -e "${RED}${BOLD}>> 无法连接到远程仓库，请检查网络连接。${NC}"
-            press_any_key
-            return
-        fi
-
-        remote_commit=$(git rev-parse origin/release 2>/dev/null)
-
-        if [ -z "$remote_commit" ]; then
-            echo -e "${RED}${BOLD}>> 未找到远程 release 分支，请检查仓库状态。${NC}"
-            press_any_key
-            return
-        fi
-
-        if [ "$local_commit" = "$remote_commit" ]; then
-            echo -e "${GREEN}${BOLD}>> SillyTavern 代码已是最新版本。${NC}"
-            echo -e "${CYAN}${BOLD}>> 正在检查并修复依赖模块...${NC}"
-            if install_st_deps; then
-                echo -e "${GREEN}${BOLD}>> 依赖检查完成，可以正常使用。${NC}"
-            else
-                echo -e "${RED}${BOLD}>> 依赖修复失败，请检查日志后重试。${NC}"
-                dependency_status=1
-            fi
-            press_any_key
-            return "$dependency_status"
-        fi
-
-        commit_count=$(git rev-list --count HEAD..origin/release 2>/dev/null)
-        if [ -n "$commit_count" ] && [ "$commit_count" -gt 0 ]; then
-            echo -e "${YELLOW}${BOLD}>> 发现 $commit_count 个新提交，准备更新...${NC}"
-        fi
-
-        echo -e "${CYAN}${BOLD}>> 正在拉取最新代码...${NC}"
-        if ! git reset --hard origin/release; then
-            echo -e "${RED}${BOLD}>> 代码更新失败，已中止依赖重装。${NC}"
-            press_any_key
-            return
-        fi
-
-        echo -e "${CYAN}${BOLD}>> 正在更新依赖模块...${NC}"
-		
-        if install_st_deps; then
-            echo -e "${GREEN}${BOLD}>> SillyTavern 更新完成，代码和依赖均已更新。${NC}"
-        else
-            echo -e "${RED}${BOLD}>> 代码更新成功，但依赖安装失败，已重试 3 次。${NC}"
-            echo -e "${YELLOW}${BOLD}>> 请检查网络连接后，手动执行依赖安装或重新尝试更新。${NC}"
-            dependency_status=1
-        fi
-
-        press_any_key
-        return "$dependency_status"
-    else
-        echo -e "${RED}${BOLD}>> 未检测到 SillyTavern 目录。${NC}"
-        sleep 2
+    if ! cd "$HOME/SillyTavern"; then
+        echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败，已中止更新。${NC}"
+        press_any_key; return 1
     fi
+    if [ ! -e .git ] || ! local_commit=$(git rev-parse --verify 'HEAD^{commit}' 2>/dev/null); then
+        echo -e "${RED}${BOLD}>> SillyTavern 目录不是有效的 Git 仓库。${NC}"
+        press_any_key; return 1
+    fi
+    current_ref=$(git symbolic-ref -q HEAD) || {
+        [ "$?" -eq 1 ] || { press_any_key; return 1; }
+        current_ref=""  # 切换到标签后处于分离 HEAD 状态。
+    }
+
+    prepare_version_change || { press_any_key; return 1; }
+
+    echo -e "${CYAN}${BOLD}>> 正在检查远程更新...${NC}"
+    # 明确请求 release，远端删除或重命名分支时不能沿用过期的跟踪引用。
+    if ! github_request git fetch origin "refs/heads/release:$remote_ref" ||
+       ! remote_commit=$(git rev-parse --verify "$remote_ref^{commit}"); then
+        echo -e "${RED}${BOLD}>> 无法获取远程 release 分支，请检查网络和仓库配置。${NC}"
+        press_any_key; return 1
+    fi
+
+    release_commit=$local_commit
+    if [ "$current_ref" != refs/heads/release ]; then
+        # 旧标签可以直接离开，避免丢失未被分支或标签引用的本地提交。
+        if ! git merge-base --is-ancestor "$local_commit" "$remote_commit" &&
+           ! git describe --tags --exact-match HEAD >/dev/null 2>&1; then
+            echo -e "${YELLOW}${BOLD}>> 当前版本含有远端未收录的提交，请先检查本地版本。${NC}"
+            press_any_key; return 1
+        fi
+        if ! release_commit=$(git rev-parse --quiet --verify 'refs/heads/release^{commit}'); then
+            switch_args=(--track -c release "$remote_ref")
+            release_commit=$remote_commit
+        fi
+    fi
+    if [ "$release_commit" != "$remote_commit" ] &&
+       ! git merge-base --is-ancestor "$release_commit" "$remote_commit"; then
+        echo -e "${YELLOW}${BOLD}>> 本地 release 含有远端未收录的提交，无法快进更新，已保留原版本。${NC}"
+        press_any_key; return 1
+    fi
+    if [ "$current_ref" != refs/heads/release ] && ! git switch --no-overwrite-ignore "${switch_args[@]}"; then
+        echo -e "${RED}${BOLD}>> 无法切换到 release 分支，已中止更新。${NC}"
+        press_any_key; return 1
+    fi
+    if [ "$release_commit" = "$remote_commit" ]; then
+        echo -e "${GREEN}${BOLD}>> SillyTavern 代码已是最新版本。${NC}"
+    elif ! git merge --ff-only --no-overwrite-ignore "$remote_commit"; then
+        echo -e "${RED}${BOLD}>> 代码快进更新失败，已中止依赖重装。${NC}"
+        press_any_key; return 1
+    fi
+
+    migrate_memory_limit || { press_any_key; return 1; }
+    echo -e "${CYAN}${BOLD}>> 正在检查并修复依赖模块...${NC}"
+    if ! install_st_deps; then
+        echo -e "${RED}${BOLD}>> 依赖安装失败，请检查日志后重试，或在系统维护中选择「修复依赖环境」。${NC}"
+        press_any_key; return 1
+    fi
+    echo -e "${GREEN}${BOLD}>> SillyTavern 更新完成，代码和依赖均已更新。${NC}"
+    press_any_key
 )
 
 # =========================================================================
 # 3. 酒馆配置
 # =========================================================================
 tavern_config_menu() {
+    local config_choice mem_limit error_msg
     while true; do
         clear
         echo -e "${CYAN}${BOLD}===== 酒馆配置 =====${NC}"
         echo -e "${YELLOW}${BOLD}0. 返回上级菜单${NC}"
         echo -e "${GREEN}${BOLD}1. 局域网配置项${NC}"
         echo -e "${BLUE}${BOLD}2. 修改内存限制${NC}"
-        echo -e "${MAGENTA}${BOLD}3. 关联启动配置${NC}"
-        echo -e "${CYAN}${BOLD}4. 恢复启动文件${NC}"
-        echo -e "${RED}${BOLD}5. 恢复配置文件${NC}"
+        echo -e "${CYAN}${BOLD}3. 恢复启动文件${NC}"
+        echo -e "${RED}${BOLD}4. 恢复配置文件${NC}"
         echo -e "${CYAN}${BOLD}====================${NC}"
-        echo -ne "${CYAN}${BOLD}请选择操作（0-5）：${NC}"
+        echo -ne "${CYAN}${BOLD}请选择操作（0-4）：${NC}"
         IFS= read -r -n1 config_choice || break; echo
 
         case "$config_choice" in
             0) break ;;
             1) lan_config_menu ;;
             2)
-                ST_START="$HOME/SillyTavern/start.sh"
                 if [ ! -d "$HOME/SillyTavern" ]; then
                     echo -e "${RED}${BOLD}>> [错误] 未检测到 SillyTavern 目录。${NC}"; press_any_key; continue
                 fi
-                local error_msg=""
                 while true; do
                     echo -ne "${CYAN}${BOLD}请输入新的内存限制（MB，范围1024-8192）：${NC}"
                     IFS= read -r mem_limit || return 0
@@ -979,36 +970,9 @@ tavern_config_menu() {
                 echo -e "${GREEN}${BOLD}>> 内存限制已设置为 $((10#$mem_limit)) MB，下次启动生效。${NC}"
                 press_any_key
                 ;;
-            3) startup_association_menu ;;
-            4)
-                ST_START="$HOME/SillyTavern/start.sh"
-                if [ ! -d "$HOME/SillyTavern" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未检测到 SillyTavern 目录。${NC}"; press_any_key; continue
-                fi
-                if [ ! -f "${ST_START}.bak" ]; then
-                    echo -e "${MAGENTA}${BOLD}>> 未找到 start.sh.bak 备份文件，无法恢复。${NC}"
-                    press_any_key; continue
-                fi
-                cp "${ST_START}.bak" "$ST_START"
-                echo -e "${YELLOW}${BOLD}>> 启动文件已恢复为初始版本。${NC}"
-                press_any_key
-                ;;
-            5)
-                ST_CONFIG="$HOME/SillyTavern/config.yaml"
-                if [ ! -d "$HOME/SillyTavern" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未检测到 SillyTavern 目录。${NC}"; press_any_key; continue
-                fi
-                if [ ! -f "${ST_CONFIG}.bak" ]; then
-                    echo -e "${BRIGHT_MAGENTA}${BOLD}>> 未找到 config.yaml.bak 备份文件，无法恢复。${NC}"
-                    press_any_key; continue
-                fi
-                cp "${ST_CONFIG}.bak" "$ST_CONFIG"
-                echo -e "${YELLOW}${BOLD}>> 配置文件已恢复为初始状态。${NC}"
-                press_any_key
-                ;;
-            *) 
-                echo -e "${RED}${BOLD}>> 无效选项，请重新输入。${NC}"; sleep 1 
-                ;;
+            3) restore_config_file start.sh; press_any_key ;;
+            4) restore_config_file config.yaml; press_any_key ;;
+            *) echo -e "${RED}${BOLD}>> 无效选项，请重新输入。${NC}"; sleep 1 ;;
         esac
     done
 }
@@ -1027,41 +991,17 @@ lan_config_menu() {
         IFS= read -r -n1 lan_choice || break; echo
         case "$lan_choice" in
             0) break ;;
-            1)
-                ST_CONFIG="$HOME/SillyTavern/config.yaml"
-                if [ ! -d "$HOME/SillyTavern" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未检测到 SillyTavern 目录，无法操作。${NC}"; press_any_key; continue
+            1|2)
+                local mode=false
+                [ "$lan_choice" = 1 ] && mode=true
+                if ! set_lan_listen "$mode"; then
+                    echo -e "${RED}${BOLD}>> 监听配置修改失败，请检查 config.yaml、依赖和目录权限。${NC}"
+                elif [ "$mode" = true ]; then
+                    echo -e "${GREEN}${BOLD}>> 网络监听已开启，重启酒馆后允许外部设备访问。${NC}"
+                    echo -e "${RED}${BOLD}>> 请先在「用户设置 → 管理用户」中设置密码，以免同一网络内的其他人访问聊天记录和 API 密钥。${NC}"
+                else
+                    echo -e "${GREEN}${BOLD}>> 监听配置已关闭，账户认证已保留。重启酒馆后仅限本机访问。${NC}"
                 fi
-                if [ ! -f "$ST_CONFIG" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未找到 config.yaml 文件，无法开启监听。${NC}"
-                    press_any_key; continue
-                fi
-                if { [ ! -f "${ST_CONFIG}.bak" ] && ! cp "$ST_CONFIG" "${ST_CONFIG}.bak"; } ||
-                   ! set_lan_listen true; then
-                    echo -e "${RED}${BOLD}>> 监听配置修改失败，请检查 YAML 语法、依赖和目录权限。${NC}"
-                    press_any_key; continue
-                fi
-                echo -e "${GREEN}${BOLD}>> 网络监听已开启，重启酒馆后允许外部设备访问。${NC}"
-                echo -e "${RED}${BOLD}>> 安全提醒：默认用户没有密码！${NC}"
-                echo -e "${YELLOW}${BOLD}>> 请启动酒馆后在「用户设置 → 管理用户」中为账户设置密码，${NC}"
-                echo -e "${YELLOW}${BOLD}>> 否则同一网络内的任何人都可访问你的聊天记录与 API 密钥。${NC}"
-                press_any_key
-                ;;
-            2)
-                ST_CONFIG="$HOME/SillyTavern/config.yaml"
-                if [ ! -d "$HOME/SillyTavern" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未检测到 SillyTavern 目录，无法操作。${NC}"; press_any_key; continue
-                fi
-                if [ ! -f "$ST_CONFIG" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未找到 config.yaml 文件，无法关闭监听。${NC}"
-                    press_any_key; continue
-                fi
-                if { [ ! -f "${ST_CONFIG}.bak" ] && ! cp "$ST_CONFIG" "${ST_CONFIG}.bak"; } ||
-                   ! set_lan_listen false; then
-                    echo -e "${RED}${BOLD}>> 监听配置修改失败，原配置已保留。${NC}"
-                    press_any_key; continue
-                fi
-                echo -e "${GREEN}${BOLD}>> 监听配置已关闭，账户认证已保留；重启酒馆后仅限本机访问。${NC}"
                 press_any_key
                 ;;
             3)
@@ -1079,8 +1019,8 @@ lan_config_menu() {
                 ;;
             4)
                 # 获取当前实际IP地址
-                local current_ip=$(get_lan_ipv4)
-                local ip_display
+                local current_ip ip_display
+                current_ip=$(get_lan_ipv4)
                 if [ -n "$current_ip" ]; then
                     ip_display="${GREEN}${BOLD}http://$current_ip:8000/${NC}"
                 else
@@ -1101,7 +1041,7 @@ lan_config_menu() {
                 echo -e "  ${BOLD}2. 获取内网地址（如已知且无变动可跳过）${NC}"
                 echo -e "    - 若设备重启、WiFi重连、网络切换，内网IP可能变动，需重新获取。\n"
                 echo -e "  ${BOLD}3. 启动酒馆服务${NC}"
-                echo -e "    - 返回主菜单，选择“启动酒馆”，务必保持终端窗口运行。\n"
+                echo -e "    - 返回主菜单，选择「启动酒馆」，务必保持终端窗口运行。\n"
                 echo -e "  ${BOLD}4. 其他设备访问${NC}"
                 echo -e "    - 在同网络下的手机、电脑等浏览器输入上一步获取的网址访问 SillyTavern。\n"
 
@@ -1111,7 +1051,7 @@ lan_config_menu() {
                 echo -e "  - 本机和目标设备都连同一WiFi路由器。"
                 echo -e "  - 直接在浏览器输入 $ip_display 访问。\n"
                 echo -e "${CYAN}${BOLD}方式二：目标设备连接本机热点${NC}"
-                echo -e "  - 本机开启“个人热点”，目标设备连接该热点。"
+                echo -e "  - 本机开启「个人热点」，目标设备连接该热点。"
                 echo -e "  - 浏览器输入 $ip_display 访问。\n"
                 echo -e "${CYAN}${BOLD}方式三：本机连接目标设备热点${NC}"
                 echo -e "  - 目标设备开启热点，本机连接该热点。"
@@ -1123,138 +1063,6 @@ lan_config_menu() {
                 echo -e "  · ${BOLD}设备重启或网络切换：${NC} 需重新获取内网IP并用新地址访问。\n"
 
                 echo -e "${CYAN}${BOLD}==================================================${NC}"
-                press_any_key
-                ;;
-            *)
-                echo -e "${RED}${BOLD}>> 无效选项，请重新输入。${NC}"; sleep 1
-                ;;
-        esac
-    done
-}
-
-# =========================================================================
-# 关联启动配置菜单
-# =========================================================================
-startup_association_menu() {
-    while true; do
-        clear
-        echo -e "${CYAN}${BOLD}==== 关联启动配置 ====${NC}"
-
-        # 显示当前配置状态
-        if [ -f "$HOME/.env" ]; then
-            source "$HOME/.env"
-            if [ "$START_MODE" = "1" ]; then
-                echo -e "${YELLOW}${BOLD}当前状态: 单独启动模式${NC}"
-            elif [ "$START_MODE" = "2" ]; then
-                echo -e "${GREEN}${BOLD}当前状态: 关联启动模式${NC}"
-            else
-                echo -e "${RED}${BOLD}当前状态: 配置异常 (START_MODE=$START_MODE)${NC}"
-            fi
-        else
-            echo -e "${RED}${BOLD}当前状态: 配置文件缺失${NC}"
-        fi
-
-        echo ""
-        echo -e "${YELLOW}${BOLD}0. 返回上级菜单${NC}"
-        echo -e "${GREEN}${BOLD}1. 开启关联启动${NC}"
-        echo -e "${RED}${BOLD}2. 关闭关联启动${NC}"
-        echo -e "${BLUE}${BOLD}3. 查看反代日志${NC}"
-        echo -e "${CYAN}${BOLD}======================${NC}"
-        echo -ne "${CYAN}${BOLD}请选择操作（0-3）：${NC}"
-        IFS= read -r -n1 assoc_choice || break; echo
-
-        case "$assoc_choice" in
-            0) break ;;
-            1)
-                # 开启关联启动
-                echo -e "\n${CYAN}${BOLD}==== 开启关联启动 ====${NC}"
-
-                # 检测 .env 文件
-                if [ ! -f "$HOME/.env" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未找到 .env 配置文件。${NC}"
-                    press_any_key; continue
-                fi
-
-                # 检测 Gemini-CLI-Termux 是否存在
-                if [ ! -d "$HOME/Gemini-CLI-Termux" ]; then
-                    echo -e "${YELLOW}${BOLD}>> [警告] 未检测到 Gemini-CLI-Termux 目录。${NC}"
-                    echo -e "${YELLOW}${BOLD}>> 启用关联启动后，如果该目录不存在，启动将会失败。${NC}"
-                    echo -ne "${CYAN}${BOLD}>> 是否仍要开启关联启动? (y/n): ${NC}"
-                    IFS= read -r -n1 confirm || return 0; echo
-                    if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
-                        echo -e "${YELLOW}${BOLD}>> 已取消操作。${NC}"
-                        press_any_key; continue
-                    fi
-                fi
-
-                # 修改 START_MODE 为 2
-                if grep -q "^START_MODE=" "$HOME/.env"; then
-                    sed -i 's/^START_MODE=.*/START_MODE=2/' "$HOME/.env"
-                    echo -e "${GREEN}${BOLD}>> 关联启动已开启。${NC}"
-                    echo -e "${CYAN}${BOLD}>> 下次启动酒馆时将同时启动 Gemini-CLI-Termux 反代服务。${NC}"
-                else
-                    echo -e "${RED}${BOLD}>> [错误] .env 文件中未找到 START_MODE 变量。${NC}"
-                    echo -e "${YELLOW}${BOLD}>> 正在添加配置...${NC}"
-                    echo "START_MODE=2" >> "$HOME/.env"
-                    echo -e "${GREEN}${BOLD}>> 关联启动已开启。${NC}"
-                fi
-                press_any_key
-                ;;
-            2)
-                # 关闭关联启动
-                echo -e "\n${CYAN}${BOLD}==== 关闭关联启动 ====${NC}"
-
-                # 检测 .env 文件
-                if [ ! -f "$HOME/.env" ]; then
-                    echo -e "${RED}${BOLD}>> [错误] 未找到 .env 配置文件。${NC}"
-                    press_any_key; continue
-                fi
-
-                # 修改 START_MODE 为 1
-                if grep -q "^START_MODE=" "$HOME/.env"; then
-                    sed -i 's/^START_MODE=.*/START_MODE=1/' "$HOME/.env"
-                    echo -e "${GREEN}${BOLD}>> 关联启动已关闭。${NC}"
-                    echo -e "${CYAN}${BOLD}>> 下次启动酒馆时将只启动 SillyTavern。${NC}"
-                else
-                    echo -e "${RED}${BOLD}>> [错误] .env 文件中未找到 START_MODE 变量。${NC}"
-                    echo -e "${YELLOW}${BOLD}>> 正在添加配置...${NC}"
-                    echo "START_MODE=1" >> "$HOME/.env"
-                    echo -e "${GREEN}${BOLD}>> 关联启动已关闭。${NC}"
-                fi
-                press_any_key
-                ;;
-            3)
-                # 查看反代日志
-                echo -e "\n${CYAN}${BOLD}==== 查看反代日志 ====${NC}"
-
-                LOG_FILE="$HOME/setup.log"
-                if [ ! -f "$LOG_FILE" ]; then
-                    echo -e "${YELLOW}${BOLD}>> 日志文件不存在。${NC}"
-                    echo -e "${CYAN}${BOLD}>> 日志文件将在首次使用关联启动后生成。${NC}"
-                    press_any_key; continue
-                fi
-
-                # 检测日志文件是否为空
-                if [ ! -s "$LOG_FILE" ]; then
-                    echo -e "${YELLOW}${BOLD}>> 日志文件为空。${NC}"
-                    press_any_key; continue
-                fi
-
-                # 显示日志文件内容
-                echo -e "${CYAN}${BOLD}>> 日志文件路径: $LOG_FILE${NC}"
-                echo -e "${CYAN}${BOLD}>> 正在显示最后 50 行日志...${NC}\n"
-                echo -e "${GREEN}${BOLD}========== 日志内容开始 ==========${NC}"
-                tail -n 50 "$LOG_FILE"
-                echo -e "${GREEN}${BOLD}========== 日志内容结束 ==========${NC}\n"
-
-                # 显示日志文件大小
-                LOG_SIZE=$(stat -c%s "$LOG_FILE" 2>/dev/null || stat -f%z "$LOG_FILE" 2>/dev/null)
-                LOG_SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $LOG_SIZE/1024/1024}")
-                echo -e "${CYAN}${BOLD}>> 日志文件大小: ${LOG_SIZE_MB} MB${NC}"
-                if [ "$LOG_SIZE" -gt 5242880 ]; then
-                    echo -e "${YELLOW}${BOLD}>> 日志文件已超过 5MB，下次启动时将自动清理。${NC}"
-                fi
-
                 press_any_key
                 ;;
             *)
@@ -1490,7 +1298,7 @@ install_community_plugin() {
         echo -e "${RED}${BOLD}>> 创建插件临时目录失败，请检查存储空间或目录权限。${NC}"
         press_any_key; return 1
     }
-    if git clone "$repo" "$temporary_dir" &&
+    if github_request git clone "$repo" "$temporary_dir" &&
        plugin_scope_path "$user" >/dev/null &&
        [[ ! -e "$plugin_dir" && ! -L "$plugin_dir" ]] &&
        mv -nT -- "$temporary_dir" "$plugin_dir" && [ ! -e "$temporary_dir" ]; then
@@ -1664,7 +1472,7 @@ fix_dependencies() (
     mirror_source="$PREFIX/etc/termux/mirrors/europe/packages.termux.dev"
     mirror_target="$PREFIX/etc/termux/chosen_mirrors"
     if [ -f "$mirror_source" ]; then
-        if ! ln -sf "$mirror_source" "$mirror_target"; then
+        if ! ln -sfn "$mirror_source" "$mirror_target"; then
             echo -e "${RED}${BOLD}>> 镜像配置失败，已中止依赖修复。${NC}"
             press_any_key; return 1
         fi
@@ -1676,7 +1484,7 @@ fix_dependencies() (
         press_any_key; return 1
     fi
     for dep in git curl zip unzip flock; do
-        if ! command -v $dep >/dev/null 2>&1; then
+        if ! command -v "$dep" >/dev/null 2>&1; then
             echo -e "${YELLOW}${BOLD}>> 检测到未安装：$dep，正在安装...${NC}"
             local package="$dep"
             [ "$dep" = "flock" ] && package="util-linux"
@@ -1731,7 +1539,7 @@ export_tavern_data() (
     # 检测存储权限
     if ! check_storage_permission; then
         press_any_key
-        return
+        return 1
     fi
 
     # 检查并创建备份目录
@@ -1743,14 +1551,21 @@ export_tavern_data() (
         else
             echo -e "${RED}${BOLD}>> 备份目录创建失败，请检查存储权限。${NC}"
             press_any_key
-            return
+            return 1
         fi
     fi
 
-    cd "$HOME/SillyTavern" || { echo -e "${RED}${BOLD}>> SillyTavern 目录不存在，无法导出。${NC}"; press_any_key; return; }
+    if [[ -L "$HOME/SillyTavern" ]] || ! cd "$HOME/SillyTavern"; then
+        echo -e "${RED}${BOLD}>> SillyTavern 目录不存在或为符号链接，无法导出。${NC}"
+        press_any_key; return 1
+    fi
     now=$(date +%Y%m%d_%H%M%S)
 
     # 检查 data 和 public 目录是否存在
+    if [[ -L data || -L public ]]; then
+        echo -e "${RED}${BOLD}>> data 或 public 为符号链接，已中止导出。${NC}"
+        press_any_key; return 1
+    fi
     has_data=0
     has_public=0
     [ -d data ] && has_data=1
@@ -1759,7 +1574,7 @@ export_tavern_data() (
     if [ $has_data -eq 0 ] && [ $has_public -eq 0 ]; then
         echo -e "${YELLOW}${BOLD}>> 未检测到 data 或 public 目录，无数据可导出。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     # 同时压缩 data 和 public 目录
@@ -1786,7 +1601,7 @@ export_tavern_full() (
     # 检测存储权限
     if ! check_storage_permission; then
         press_any_key
-        return
+        return 1
     fi
 
     # 检查并创建备份目录
@@ -1798,37 +1613,37 @@ export_tavern_full() (
         else
             echo -e "${RED}${BOLD}>> 备份目录创建失败，请检查存储权限。${NC}"
             press_any_key
-            return
+            return 1
         fi
     fi
 
-    cd "$HOME" || { echo -e "${RED}${BOLD}>> HOME 目录不存在，无法导出。${NC}"; press_any_key; return; }
+    cd "$HOME" || { echo -e "${RED}${BOLD}>> HOME 目录不存在，无法导出。${NC}"; press_any_key; return 1; }
     if [ ! -d SillyTavern ]; then
         echo -e "${YELLOW}${BOLD}>> 未检测到 SillyTavern 目录，无本体可导出。${NC}"
         press_any_key
-        return
+        return 1
     fi
     now=$(date +%Y%m%d_%H%M%S)
     echo -e "${CYAN}${BOLD}>> 正在打包酒馆本体（已排除 node_modules，导入后首次启动会自动安装依赖）...${NC}"
     local backup_status=0
-    create_backup "SillyTavern_${now}.zip" "$BACKUP_DIR" SillyTavern \
-        -x "SillyTavern/node_modules/*" || backup_status=1
+    create_backup "SillyTavern_${now}.zip" "$BACKUP_DIR" SillyTavern || backup_status=1
     press_any_key
     return "$backup_status"
 )
 
-import_tavern_data() {
+import_tavern_data() (
+    local maintenance_fd
     echo -e "\n${CYAN}${BOLD}==== 导入酒馆数据 ====${NC}"
 
     # 检测存储权限
     if ! check_storage_permission; then
         press_any_key
-        return
+        return 1
     fi
 
     if ! command -v unzip >/dev/null 2>&1; then
         echo -e "${RED}${BOLD}>> 检测到 unzip 未安装，请执行 pkg install unzip 后重试。${NC}"
-        press_any_key; return
+        press_any_key; return 1
     fi
 
     BACKUP_DIR="/storage/emulated/0/SillyTavern"
@@ -1837,14 +1652,14 @@ import_tavern_data() {
         echo -e "${YELLOW}${BOLD}>> 备份目录不存在。${NC}"
         echo -e "${YELLOW}${BOLD}>> 提示：请先将备份文件放入 /storage/emulated/0/SillyTavern/ 目录。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     PATTERN="SillyTavern-Data_*.zip"
     list_backup_files "$BACKUP_DIR" "$PATTERN"
     if [ ${#backup_files[@]} -eq 0 ]; then
         echo -e "${YELLOW}${BOLD}>> 未在 SillyTavern 目录中检测到可用的备份文件。${NC}"
-        press_any_key; return
+        press_any_key; return 1
     fi
     while true; do
         clear
@@ -1860,11 +1675,11 @@ import_tavern_data() {
         if [[ "$idx" == "0" ]]; then
             return
         fi
-        if [[ "$idx" =~ ^[1-9][0-9]*$ ]] && [ "$idx" -le "${#backup_files[@]}" ]; then
+        if [[ "$idx" =~ ^[1-9][0-9]{0,8}$ ]] && [ "$idx" -le "${#backup_files[@]}" ]; then
             selected_file="${backup_files[$((idx-1))]}"
-            if [ ! -d "$HOME/SillyTavern" ]; then
-                echo -e "${YELLOW}${BOLD}>> 未检测到 SillyTavern 主目录，请先恢复酒馆本体。${NC}"
-                press_any_key; return
+            if [[ ! -d "$HOME/SillyTavern" || -L "$HOME/SillyTavern" ]]; then
+                echo -e "${YELLOW}${BOLD}>> SillyTavern 主目录不存在或为符号链接，请先检查酒馆本体。${NC}"
+                press_any_key; return 1
             fi
 
             # 仅识别 ZIP 条目的顶层目录，不依赖可读列表的空白布局。
@@ -1873,12 +1688,13 @@ import_tavern_data() {
 
             if [ "$has_data_in_zip" -eq 0 ] && [ "$has_public_in_zip" -eq 0 ]; then
                 echo -e "${YELLOW}${BOLD}>> 警告：备份文件中未检测到 data 或 public 目录。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             fi
 
-            dirs_info=""
-            [ "$has_data_in_zip" -gt 0 ] && dirs_info="${dirs_info}data "
-            [ "$has_public_in_zip" -gt 0 ] && dirs_info="${dirs_info}public "
+            local -a restore_dirs=()
+            [ "$has_data_in_zip" -gt 0 ] && restore_dirs+=(data)
+            [ "$has_public_in_zip" -gt 0 ] && restore_dirs+=(public)
+            dirs_info="${restore_dirs[*]}"
 
             echo -e "${YELLOW}${BOLD}>> 警告：将要覆盖以下目录：${dirs_info}${NC}"
             echo -e "${YELLOW}${BOLD}>> 继续操作将删除这些目录并从备份恢复。${NC}"
@@ -1886,14 +1702,18 @@ import_tavern_data() {
             IFS= read -r -n1 confirm || return 0; echo
             if ! [[ "$confirm" =~ [yY] ]]; then
                 echo -e "${YELLOW}${BOLD}>> 已取消恢复操作。${NC}"
-                press_any_key; return
+                press_any_key; return 0
             fi
 
             # 先校验、后解压到临时目录，全部成功后才替换现有数据
+            acquire_restore_lock || { press_any_key; return 1; }
+            for d in "${restore_dirs[@]}"; do
+                check_restore_targets "$HOME/SillyTavern/$d" || { press_any_key; return 1; }
+            done
             echo -e "${CYAN}${BOLD}>> 正在校验备份文件完整性...${NC}"
             if ! unzip -t "$selected_file" >/dev/null 2>&1; then
                 echo -e "${RED}${BOLD}>> 备份文件已损坏，已中止恢复（未改动现有数据）。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             fi
 
             if ! validate_archive_paths "$selected_file" data; then
@@ -1903,13 +1723,13 @@ import_tavern_data() {
 
             TMP_RESTORE=$(mktemp -d "$HOME/.st_restore.XXXXXX") || {
                 echo -e "${RED}${BOLD}>> 创建临时目录失败，已中止恢复。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             }
             echo -e "${CYAN}${BOLD}>> 正在从 $(basename "$selected_file") 解压 ${dirs_info}目录...${NC}"
             if ! unzip -o "$selected_file" -d "$TMP_RESTORE" >/dev/null 2>&1; then
                 rm -rf "$TMP_RESTORE"
                 echo -e "${RED}${BOLD}>> 解压失败，已中止恢复（未改动现有数据）。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             fi
 
             if ! validate_restore_tree "$TMP_RESTORE" data; then
@@ -1917,45 +1737,35 @@ import_tavern_data() {
                 echo -e "${RED}${BOLD}>> 备份包含无效目录或符号链接，已中止恢复（未改动现有数据）。${NC}"
                 press_any_key; return 1
             fi
-            restored=""
-            local -a restore_dirs=()
-            for d in data public; do
-                if [ -d "$TMP_RESTORE/$d" ]; then
-                    restore_dirs+=("$d")
-                    restored="${restored}$d "
-                fi
-            done
+            # 仅替换用户确认过的目录，避免备份文件在选择后发生变化。
             if ! commit_restore "$TMP_RESTORE" "$HOME/SillyTavern" "${restore_dirs[@]}"; then
                 echo -e "${RED}${BOLD}>> 数据替换失败，恢复尚未完成，请检查以上回滚信息。${NC}"
                 press_any_key; return 1
             fi
             rmdir -- "$TMP_RESTORE" 2>/dev/null || true
 
-            if [ -n "$restored" ]; then
-                echo -e "${GREEN}${BOLD}>> 恢复成功（${restored}）！建议重启 SillyTavern 以应用更改。${NC}"
-            else
-                echo -e "${YELLOW}${BOLD}>> 压缩包中未找到顶层 data/public 目录，未做任何更改。${NC}"
-            fi
-            press_any_key; return
+            echo -e "${GREEN}${BOLD}>> 恢复成功（${dirs_info}）！建议重启 SillyTavern 以应用更改。${NC}"
+            press_any_key; return 0
         else
             echo -e "${RED}${BOLD}>> 无效选项，请重新输入。${NC}"
             sleep 1
         fi
     done
-}
+)
 
-import_tavern_full() {
+import_tavern_full() (
+    local maintenance_fd
     echo -e "\n${CYAN}${BOLD}==== 导入酒馆本体 ====${NC}"
 
     # 检测存储权限
     if ! check_storage_permission; then
         press_any_key
-        return
+        return 1
     fi
 
     if ! command -v unzip >/dev/null 2>&1; then
         echo -e "${RED}${BOLD}>> 检测到 unzip 未安装，请执行 pkg install unzip 后重试。${NC}"
-        press_any_key; return
+        press_any_key; return 1
     fi
 
     BACKUP_DIR="/storage/emulated/0/SillyTavern"
@@ -1964,14 +1774,14 @@ import_tavern_full() {
         echo -e "${YELLOW}${BOLD}>> 备份目录不存在。${NC}"
         echo -e "${YELLOW}${BOLD}>> 提示：请先将备份文件放入 /storage/emulated/0/SillyTavern/ 目录。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     PATTERN="SillyTavern_*.zip"
     list_backup_files "$BACKUP_DIR" "$PATTERN"
     if [ ${#backup_files[@]} -eq 0 ]; then
         echo -e "${YELLOW}${BOLD}>> 未在 SillyTavern 目录中检测到可用的备份文件。${NC}"
-        press_any_key; return
+        press_any_key; return 1
     fi
     while true; do
         clear
@@ -1987,9 +1797,10 @@ import_tavern_full() {
         if [[ "$idx" == "0" ]]; then
             return
         fi
-        if [[ "$idx" =~ ^[1-9][0-9]*$ ]] && [ "$idx" -le "${#backup_files[@]}" ]; then
+        if [[ "$idx" =~ ^[1-9][0-9]{0,8}$ ]] && [ "$idx" -le "${#backup_files[@]}" ]; then
             selected_file="${backup_files[$((idx-1))]}"
             TARGET_DIR="$HOME/SillyTavern"
+            check_restore_targets "$TARGET_DIR" || { press_any_key; return 1; }
             if [ -d "$TARGET_DIR" ]; then
                 echo -e "${YELLOW}${BOLD}>> 警告：目标目录 ${TARGET_DIR} 已存在。"
                 echo -e ">> 继续操作将删除该目录并从备份恢复。"
@@ -1997,15 +1808,16 @@ import_tavern_full() {
                 IFS= read -r -n1 confirm || return 0; echo
                 if ! [[ "$confirm" =~ [yY] ]]; then
                     echo -e "${YELLOW}${BOLD}>> 已取消恢复操作。${NC}"
-                    press_any_key; return
+                    press_any_key; return 0
                 fi
             fi
 
             # 先校验、后解压到临时目录，全部成功后才替换现有目录
+            acquire_restore_lock || { press_any_key; return 1; }
             echo -e "${CYAN}${BOLD}>> 正在校验备份文件完整性...${NC}"
             if ! unzip -t "$selected_file" >/dev/null 2>&1; then
                 echo -e "${RED}${BOLD}>> 备份文件已损坏，已中止恢复（未改动现有数据）。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             fi
 
             if ! command -v node >/dev/null 2>&1; then
@@ -2019,13 +1831,13 @@ import_tavern_full() {
 
             TMP_RESTORE=$(mktemp -d "$HOME/.st_restore.XXXXXX") || {
                 echo -e "${RED}${BOLD}>> 创建临时目录失败，已中止恢复。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             }
             echo -e "${CYAN}${BOLD}>> 正在从 $(basename "$selected_file") 解压...${NC}"
             if ! unzip -o "$selected_file" -d "$TMP_RESTORE" >/dev/null 2>&1; then
                 rm -rf "$TMP_RESTORE"
                 echo -e "${RED}${BOLD}>> 解压失败，已中止恢复（未改动现有数据）。${NC}"
-                press_any_key; return
+                press_any_key; return 1
             fi
             if ! validate_restore_tree "$TMP_RESTORE" full; then
                 rm -rf "$TMP_RESTORE"
@@ -2055,13 +1867,13 @@ import_tavern_full() {
             rmdir -- "$TMP_RESTORE" 2>/dev/null || true
             echo -e "${GREEN}${BOLD}>> 恢复成功！建议重启 SillyTavern 以应用更改。${NC}"
             echo -e "${YELLOW}${BOLD}>> 若该备份不含依赖(node_modules)，首次启动时将自动安装，请保持网络畅通。${NC}"
-            press_any_key; return
+            press_any_key; return 0
         else
             echo -e "${RED}${BOLD}>> 无效选项，请重新输入。${NC}"
             sleep 1
         fi
     done
-}
+)
 
 # =========================================================================
 # 5.7 酒馆版本切换
@@ -2073,23 +1885,23 @@ show_version_tags() (
     if [ ! -d "$HOME/SillyTavern" ]; then
         echo -e "${RED}${BOLD}>> SillyTavern 目录不存在，无法查看版本标签。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
-    cd "$HOME/SillyTavern" || { echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败。${NC}"; press_any_key; return; }
+    cd "$HOME/SillyTavern" || { echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败。${NC}"; press_any_key; return 1; }
 
     # 检查 Git 仓库
-    if [ ! -d ".git" ]; then
+    if [ ! -e ".git" ]; then
         echo -e "${RED}${BOLD}>> SillyTavern 目录不是有效的 Git 仓库。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     # 检查 git 命令
     if ! command -v git >/dev/null 2>&1; then
         echo -e "${RED}${BOLD}>> 检测到 git 命令不可用，请先修复依赖环境。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     # 获取当前版本
@@ -2098,7 +1910,7 @@ show_version_tags() (
 
     # 尝试更新标签列表
     echo -e "${CYAN}${BOLD}>> 正在获取最新版本标签...${NC}"
-    if git fetch --tags 2>/dev/null; then
+    if github_request git fetch --tags --quiet; then
         echo -e "${GREEN}${BOLD}>> 标签列表已更新。${NC}\n"
     else
         echo -e "${YELLOW}${BOLD}>> 无法连接到远程仓库，显示本地标签。${NC}\n"
@@ -2109,7 +1921,7 @@ show_version_tags() (
     if [ "$tag_count" -eq 0 ]; then
         echo -e "${YELLOW}${BOLD}>> 未检测到任何版本标签。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     echo -e "${CYAN}${BOLD}==== 可用版本标签列表 ====${NC}"
@@ -2124,44 +1936,33 @@ switch_tavern_version() (
     echo -e "\n${CYAN}${BOLD}==== 切换酒馆版本 ====${NC}"
     local maintenance_fd
     acquire_maintenance_lock || { press_any_key; return 1; }
-    migrate_memory_limit || { press_any_key; return 1; }
 
     # 检查 SillyTavern 目录
     if [ ! -d "$HOME/SillyTavern" ]; then
         echo -e "${RED}${BOLD}>> SillyTavern 目录不存在，无法切换版本。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
-    cd "$HOME/SillyTavern" || { echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败。${NC}"; press_any_key; return; }
+    cd "$HOME/SillyTavern" || { echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败。${NC}"; press_any_key; return 1; }
 
     # 检查 Git 仓库
-    if [ ! -d ".git" ]; then
+    if [ ! -e ".git" ]; then
         echo -e "${RED}${BOLD}>> SillyTavern 目录不是有效的 Git 仓库。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     # 检查必要命令
     for cmd in node npm git; do
-        if ! command -v $cmd >/dev/null 2>&1; then
+        if ! command -v "$cmd" >/dev/null 2>&1; then
             echo -e "${RED}${BOLD}>> 检测到缺失依赖：$cmd，请先修复依赖环境。${NC}"
             press_any_key
-            return
+            return 1
         fi
     done
 
-    # 检查未提交的更改
-    if ! git diff --quiet || ! git diff --cached --quiet; then
-        echo -e "${YELLOW}${BOLD}>> 警告：检测到未提交的更改，切换版本将丢失这些更改！${NC}"
-        echo -ne "${YELLOW}${BOLD}是否继续？(y/n)：${NC}"
-        IFS= read -r -n1 confirm || return 0; echo
-        if ! [[ "$confirm" =~ [yY] ]]; then
-            echo -e "${YELLOW}${BOLD}>> 已取消版本切换。${NC}"
-            press_any_key
-            return
-        fi
-    fi
+    prepare_version_change || { press_any_key; return 1; }
 
     # 获取当前版本
     current_version=$(git describe --tags --exact-match 2>/dev/null || echo "release 分支")
@@ -2169,14 +1970,16 @@ switch_tavern_version() (
 
     # 尝试更新标签列表
     echo -e "${CYAN}${BOLD}>> 正在获取最新版本标签...${NC}"
-    git fetch --tags 2>/dev/null
+    if ! github_request git fetch --tags --quiet; then
+        echo -e "${YELLOW}${BOLD}>> 更新标签失败，使用本地标签。${NC}"
+    fi
 
     # 列出所有标签
     tag_count=$(git tag | wc -l)
     if [ "$tag_count" -eq 0 ]; then
         echo -e "${YELLOW}${BOLD}>> 未检测到任何版本标签，无法切换。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     echo -e "${CYAN}${BOLD}==== 可用版本标签列表 ====${NC}"
@@ -2192,10 +1995,10 @@ switch_tavern_version() (
         if [[ "$input_number" == "0" ]]; then
             echo -e "${YELLOW}${BOLD}>> 已取消版本切换。${NC}"
             press_any_key
-            return
+            return 0
         fi
 
-        if ! [[ "$input_number" =~ ^[1-9][0-9]*$ ]]; then
+        if ! [[ "$input_number" =~ ^[1-9][0-9]{0,8}$ ]]; then
             echo -e "${RED}${BOLD}>> 输入无效，请输入有效的数字。${NC}"
             continue
         fi
@@ -2214,7 +2017,7 @@ switch_tavern_version() (
     if [ -z "$selected_tag" ]; then
         echo -e "${RED}${BOLD}>> 获取标签失败，请重试。${NC}"
         press_any_key
-        return
+        return 1
     fi
 
     # 二次确认
@@ -2224,7 +2027,7 @@ switch_tavern_version() (
     if ! [[ "$confirm" =~ [yY] ]]; then
         echo -e "${YELLOW}${BOLD}>> 已取消版本切换。${NC}"
         press_any_key
-        return
+        return 0
     fi
 
     if ! check_tag_node_compatibility "$selected_tag"; then
@@ -2234,7 +2037,7 @@ switch_tavern_version() (
 
     # 执行版本切换
     echo -e "${CYAN}${BOLD}>> 正在切换到版本 ${selected_tag}...${NC}"
-    if ! git checkout -f "refs/tags/${selected_tag}" 2>&1; then
+    if ! git switch --detach --no-overwrite-ignore "refs/tags/${selected_tag}"; then
         echo -e "${RED}${BOLD}>> 版本切换失败，请检查错误信息。${NC}"
         press_any_key
         return 1
@@ -2249,8 +2052,8 @@ switch_tavern_version() (
         echo -e "${GREEN}${BOLD}>> 版本切换完成！当前版本：${selected_tag}${NC}"
         echo -e "${GREEN}${BOLD}>> 依赖已重新安装，可以正常使用。${NC}"
     else
-        echo -e "${RED}${BOLD}>> 版本已切换，但依赖安装失败，已重试 3 次。${NC}"
-        echo -e "${YELLOW}${BOLD}>> 请检查网络连接，或稍后在系统维护中选择“修复依赖环境”。${NC}"
+        echo -e "${RED}${BOLD}>> 版本已切换，但依赖安装失败，已尝试 3 次。${NC}"
+        echo -e "${YELLOW}${BOLD}>> 请检查网络连接，或稍后在系统维护中选择「修复依赖环境」。${NC}"
         press_any_key; return 1
     fi
 
@@ -2286,24 +2089,24 @@ show_version_switch_help() {
     echo -e "  ${BOLD}release 分支：${NC}"
     echo -e "    - 项目的主要开发分支"
     echo -e "    - 包含最新功能和修复，但可能存在不稳定因素"
-    echo -e "    - 通过“更新酒馆”功能可切换回该分支\n"
+    echo -e "    - 通过「更新酒馆」功能可切换回该分支\n"
 
     echo -e "${CYAN}${BOLD}四、注意事项${NC}"
     echo -e "  · ${BOLD}版本切换前：${NC} 建议先备份酒馆数据（系统维护 → 导出酒馆数据）"
-    echo -e "  · ${BOLD}未提交更改：${NC} 切换版本会丢失未提交的文件修改，请注意保存"
+    echo -e "  · ${BOLD}未提交更改：${NC} 请先提交或妥善保存修改，再切换版本"
     echo -e "  · ${BOLD}依赖安装：${NC} 切换版本后会自动重新安装依赖，需要良好的网络连接"
-    echo -e "  · ${BOLD}依赖失败：${NC} 若依赖安装失败，可在系统维护中选择“修复依赖环境”"
-    echo -e "  · ${BOLD}回到最新：${NC} 如需回到最新版本，使用主菜单的“更新酒馆”功能\n"
+    echo -e "  · ${BOLD}依赖失败：${NC} 若依赖安装失败，可在系统维护中选择「修复依赖环境」"
+    echo -e "  · ${BOLD}回到最新：${NC} 如需回到最新版本，使用主菜单的「更新酒馆」功能\n"
 
     echo -e "${CYAN}${BOLD}五、常见问题${NC}"
     echo -e "  ${BOLD}Q：版本切换后启动失败怎么办？${NC}"
-    echo -e "  A：检查依赖是否安装成功，可尝试“系统维护 → 修复依赖环境”。\n"
+    echo -e "  A：检查依赖是否安装成功，可尝试「系统维护 → 修复依赖环境」。\n"
 
     echo -e "  ${BOLD}Q：如何回到最新的 release 分支？${NC}"
-    echo -e "  A：使用主菜单的“更新酒馆”功能，会自动切换到 release 分支。\n"
+    echo -e "  A：使用主菜单的「更新酒馆」功能，会自动切换到 release 分支。\n"
 
     echo -e "  ${BOLD}Q：切换版本会影响我的数据吗？${NC}"
-    echo -e "  A：不会，用户数据存储在 data 目录，版本切换不影响该目录。\n"
+    echo -e "  A：版本间的数据格式可能不同，切换前请先备份 data 目录。\n"
 
     echo -e "${CYAN}${BOLD}==================================================${NC}"
     press_any_key
@@ -2363,65 +2166,80 @@ maintenance_menu() {
 # =========================================================================
 # 6. 脚本管理
 # =========================================================================
+# 远程清单只提供版本和 HTTPS 资源。调用者声明 local -A manifest。
+read_remote_manifest() {
+    local tmp line key value
+    local -a lines
+    tmp=$(mktemp "$HOME/.env.remote.XXXXXX") || return 1
+    if ! download_resource "$REMOTE_ENV_URL" "$tmp" 30 || ! mapfile -t lines < "$tmp"; then
+        rm -f -- "$tmp"
+        return 1
+    fi
+    rm -f -- "$tmp"
+    for line in "${lines[@]}"; do
+        line=${line%$'\r'}
+        [[ "$line" == *=* ]] || continue
+        key=${line%%=*}
+        value=${line#*=}
+        case "$key" in
+            INSTALL_VERSION|MENU_VERSION) valid_version "$value" || return 1 ;;
+            DISCORD_DOWNLOAD|JIUGUAN_LINK|LEINAO_LINK|LVCHENG_LINK|PRISM_LINK|WBZ_LINK|MMDB_LINK|LOFI_LINK)
+                [[ "$value" =~ ^https://[^[:space:][:cntrl:]]+$ ]] || continue ;;
+            *) continue ;;
+        esac
+        [[ ! -v "manifest[$key]" ]] || return 1
+        manifest[$key]=$value
+    done
+    [[ -n "${manifest[INSTALL_VERSION]:-}" && -n "${manifest[MENU_VERSION]:-}" ]]
+}
+
 check_update() {
     echo -e "\n${CYAN}${BOLD}==== 检查脚本更新 ====${NC}"
-    TMP_ENV=$(mktemp "$HOME/.env.remote.XXXXXX") || {
-        echo -e "${RED}${BOLD}>> 创建更新临时文件失败，请检查存储空间或目录权限。${NC}"
+    local -A manifest=()
+    local local_install=0 local_menu status=0 menu_updated=0
+    if ! read_remote_manifest; then
+        echo -e "${RED}${BOLD}>> 无法获取有效的版本清单，请检查网络或稍后重试。${NC}"
         press_any_key; return 1
-    }
-    if ! download_resource "$REMOTE_ENV_URL" "$TMP_ENV" 30; then
-        echo -e "${RED}${BOLD}>> 无法获取远程版本信息，请检查网络连接。${NC}"
-        rm -f "$TMP_ENV"; press_any_key; return
     fi
-    # 版本号以脚本文件本体为准；.env 仅承载 START_MODE 等本地配置，不再被更新覆盖
-    LOCAL_MENU_VERSION=$(get_version "$HOME/Menu.sh" "MENU_VERSION")
-    if [ -f "$HOME/Install.sh" ]; then
-        LOCAL_INSTALL_VERSION=$(get_version "$HOME/Install.sh" "INSTALL_VERSION")
-    else
-        LOCAL_INSTALL_VERSION=0
+    # 本地版本始终来自实际安装的脚本，下载失败后可再次检查。
+    if ! local_menu=$(get_version "$HOME/Menu.sh" MENU_VERSION) ||
+       { [ -f "$HOME/Install.sh" ] && ! local_install=$(get_version "$HOME/Install.sh" INSTALL_VERSION); }; then
+        echo -e "${RED}${BOLD}>> 无法读取本地脚本版本，请检查 Menu.sh 和 Install.sh。${NC}"
+        press_any_key; return 1
     fi
-    REMOTE_INSTALL_VERSION=$(get_version "$TMP_ENV" "INSTALL_VERSION")
-    REMOTE_MENU_VERSION=$(get_version "$TMP_ENV" "MENU_VERSION")
-    rm -f "$TMP_ENV"
-    echo -e "${YELLOW}${BOLD}>> 本地 Install.sh 版本：${LOCAL_INSTALL_VERSION}${NC}"
-    echo -e "${YELLOW}${BOLD}>> 远程 Install.sh 版本：${REMOTE_INSTALL_VERSION}${NC}"
-    echo -e "${YELLOW}${BOLD}>> 本地 Menu.sh 版本：${LOCAL_MENU_VERSION}${NC}"
-    echo -e "${YELLOW}${BOLD}>> 远程 Menu.sh 版本：${REMOTE_MENU_VERSION}${NC}"
-    for v in "$LOCAL_INSTALL_VERSION" "$LOCAL_MENU_VERSION" "$REMOTE_INSTALL_VERSION" "$REMOTE_MENU_VERSION"; do
-        if ! [[ "$v" =~ ^[0-9]+$ ]]; then
-            echo -e "${RED}${BOLD}>> 版本号读取失败，请检查脚本文件与远程配置。${NC}"
-            press_any_key; return
-        fi
-    done
-    menu_updated=0
-    if [ "$LOCAL_INSTALL_VERSION" -lt "$REMOTE_INSTALL_VERSION" ]; then
-        echo -e "${CYAN}${BOLD}>> 检测到 Install.sh 有新版本，正在更新...${NC}"
-        if download_validated "$REMOTE_INSTALL_URL" "$HOME/Install.sh" install "$REMOTE_INSTALL_VERSION"; then
+    echo -e "${YELLOW}${BOLD}>> Install.sh 本地版本 $local_install，远程版本 ${manifest[INSTALL_VERSION]}${NC}"
+    echo -e "${YELLOW}${BOLD}>> Menu.sh 本地版本 $local_menu，远程版本 ${manifest[MENU_VERSION]}${NC}"
+    if [ "$local_install" -lt "${manifest[INSTALL_VERSION]}" ]; then
+        if download_validated "$REMOTE_INSTALL_URL" "$HOME/Install.sh" install "${manifest[INSTALL_VERSION]}"; then
             echo -e "${GREEN}${BOLD}>> Install.sh 已更新。${NC}"
         else
-            echo -e "${RED}${BOLD}>> Install.sh 下载、校验或替换失败，下次检查将再次尝试。${NC}"
+            echo -e "${RED}${BOLD}>> Install.sh 下载、校验或替换失败，请稍后重试。${NC}"
+            status=1
         fi
     else
         echo -e "${GREEN}${BOLD}>> Install.sh 已是最新版本。${NC}"
     fi
-    if [ "$LOCAL_MENU_VERSION" -lt "$REMOTE_MENU_VERSION" ]; then
-        echo -e "${CYAN}${BOLD}>> 检测到 Menu.sh 有新版本，正在更新...${NC}"
-        # 下载到临时文件后原子替换，避免覆盖正在运行的脚本
-        if download_validated "$REMOTE_MENU_URL" "$HOME/Menu.sh" menu "$REMOTE_MENU_VERSION"; then
+    if [ "$local_menu" -lt "${manifest[MENU_VERSION]}" ]; then
+        if download_validated "$REMOTE_MENU_URL" "$HOME/Menu.sh" menu "${manifest[MENU_VERSION]}"; then
             menu_updated=1
             echo -e "${GREEN}${BOLD}>> Menu.sh 已更新。${NC}"
         else
-            echo -e "${RED}${BOLD}>> Menu.sh 下载、校验或替换失败，下次检查将再次尝试。${NC}"
+            echo -e "${RED}${BOLD}>> Menu.sh 下载、校验或替换失败，请稍后重试。${NC}"
+            status=1
         fi
     else
         echo -e "${GREEN}${BOLD}>> Menu.sh 已是最新版本。${NC}"
     fi
-    if [ $menu_updated -eq 1 ]; then
-        echo -e "${CYAN}${BOLD}>> 脚本已更新，将自动重启菜单...${NC}"
-        sleep 2
-        exec bash "$HOME/Menu.sh"
+    if [ "$menu_updated" -eq 1 ]; then
+        if [ "$status" -eq 0 ]; then
+            echo -e "${CYAN}${BOLD}>> 将自动重启菜单…${NC}"
+            sleep 2
+            exec bash "$HOME/Menu.sh"
+        fi
+        echo -e "${YELLOW}${BOLD}>> 部分更新失败，新菜单将在下次打开时生效。${NC}"
     fi
     press_any_key
+    return "$status"
 }
 
 show_update_log() {
@@ -2446,15 +2264,18 @@ uninstall_all_files() (
                 press_any_key; return 1
             fi
         fi
-        if ! rm -f -- "$HOME/Menu.sh" "$HOME/.env" "$HOME/Install.sh" "$HOME/.st-memory-limit"; then
+        if ! rm -f -- "$HOME/Menu.sh" "$HOME/Install.sh" "$HOME/.st-memory-limit"; then
             echo -e "${RED}${BOLD}>> 脚本文件删除失败，卸载尚未完成。${NC}"
             press_any_key; return 1
         fi
-        local profile
+        # 匹配启动文件中的字面量 $HOME，保留用户注释、别名及其他脚本。
+        local profile autostart
+        # shellcheck disable=SC2016
+        autostart='^[[:space:]]*(# SillyTavern-Termux 菜单自启动[[:space:]]*|bash[[:space:]]+\$HOME/Menu\.sh[[:space:]]*(#.*)?)$'
         for profile in "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.profile"; do
             [ -f "$profile" ] || continue
-            if ! sed -i -e '/# SillyTavern-Termux 菜单自启动/d' \
-                -e '/bash[ ]\+\$HOME\/Menu\.sh/d' "$profile"; then
+            grep -qE "$autostart" "$profile" || continue
+            if ! sed -i --follow-symlinks -E "\~${autostart}~d" "$profile"; then
                 echo -e "${RED}${BOLD}>> 菜单自启动清理失败，卸载尚未完成，请检查：${profile}${NC}"
                 press_any_key; return 1
             fi
@@ -2617,24 +2438,11 @@ install_app_menu() {
 
 install_discord_app() {
     echo -e "${CYAN}${BOLD}>> 正在获取 Discord 下载链接...${NC}"
-    TMP_ENV=$(mktemp "$HOME/.env.remote.XXXXXX") || {
-        echo -e "${RED}${BOLD}>> 创建下载临时文件失败，请检查存储空间或目录权限。${NC}"
+    local -A manifest=()
+    local FILENAME DEST
+    if ! read_remote_manifest || [ -z "${manifest[DISCORD_DOWNLOAD]:-}" ]; then
+        echo -e "${RED}${BOLD}>> 无法获取有效的 Discord 下载链接，请稍后重试。${NC}"
         press_any_key; return 1
-    }
-    if ! download_resource "$REMOTE_ENV_URL" "$TMP_ENV" 30; then
-        rm -f -- "$TMP_ENV"
-        echo -e "${RED}${BOLD}>> 远程配置文件获取失败，请检查网络。${NC}"
-        press_any_key; return
-    fi
-    DISCORD_URL=$(get_env_value "$TMP_ENV" "DISCORD_DOWNLOAD")
-    rm -f "$TMP_ENV"
-    if [ -z "$DISCORD_URL" ]; then
-        echo -e "${YELLOW}${BOLD}>> 未配置 Discord 下载链接，请稍后重试。${NC}"
-        press_any_key; return
-    fi
-    if ! echo "$DISCORD_URL" | grep -q '^https\?://'; then
-        echo -e "${YELLOW}${BOLD}>> Discord 下载链接格式错误：$DISCORD_URL${NC}"
-        press_any_key; return
     fi
     FILENAME="Discord.apk"
     DEST="/storage/emulated/0/Download/$FILENAME"
@@ -2643,7 +2451,7 @@ install_discord_app() {
         press_any_key; return 1
     fi
     echo -e "${CYAN}${BOLD}>> 开始下载 Discord 应用...${NC}"
-    if download_validated "$DISCORD_URL" "$DEST" apk "" 900 progress; then
+    if download_validated "${manifest[DISCORD_DOWNLOAD]}" "$DEST" apk "" 900 progress; then
         if [ -s "$DEST" ]; then
             echo -e "${GREEN}${BOLD}>> 下载完成，已保存到: $DEST${NC}"
             # 优先使用 termux-open（内部转换 content:// URI，兼容 Android 7+）
@@ -2671,23 +2479,12 @@ install_discord_app() {
 # 7.1.2 酒馆社群
 # =========================================================================
 community_links_menu() {
-    TMP_ENV=$(mktemp "$HOME/.env.remote.XXXXXX") || {
-        echo -e "${RED}${BOLD}>> 创建社群配置临时文件失败，请检查存储空间或目录权限。${NC}"
+    local -A manifest=()
+    local link_choice
+    if ! read_remote_manifest; then
+        echo -e "${RED}${BOLD}>> 无法获取社群链接，请检查网络或稍后重试。${NC}"
         press_any_key; return 1
-    }
-    if ! download_resource "$REMOTE_ENV_URL" "$TMP_ENV" 30; then
-        rm -f -- "$TMP_ENV"
-        echo -e "${RED}${BOLD}>> 远程配置文件获取失败，请检查网络。${NC}"
-        press_any_key; return
     fi
-    JIUGUAN_LINK=$(get_env_value "$TMP_ENV" "JIUGUAN_LINK")
-    LEINAO_LINK=$(get_env_value "$TMP_ENV" "LEINAO_LINK")
-    LVCHENG_LINK=$(get_env_value "$TMP_ENV" "LVCHENG_LINK")
-    PRISM_LINK=$(get_env_value "$TMP_ENV" "PRISM_LINK")
-    WBZ_LINK=$(get_env_value "$TMP_ENV" "WBZ_LINK")
-    MMDB_LINK=$(get_env_value "$TMP_ENV" "MMDB_LINK")
-    LOFI_LINK=$(get_env_value "$TMP_ENV" "LOFI_LINK")
-    rm -f "$TMP_ENV"
     while true; do
         clear
         echo -e "${CYAN}${BOLD}==== 酒馆社群 ====${NC}"
@@ -2704,13 +2501,13 @@ community_links_menu() {
         read -r link_choice || break; echo
         case "$link_choice" in
             0) break ;;
-            1) open_link_menu "酒馆频道" "$JIUGUAN_LINK" ;;
-            2) open_link_menu "类脑频道" "$LEINAO_LINK" ;;
-            3) open_link_menu "旅程频道" "$LVCHENG_LINK" ;;
-            4) open_link_menu "棱镜频道" "$PRISM_LINK" ;;
-            5) open_link_menu "尾巴镇频道" "$WBZ_LINK" ;;
-            6) open_link_menu "喵喵电波频道" "$MMDB_LINK" ;;
-            7) open_link_menu "LOFI频道" "$LOFI_LINK" ;;
+            1) open_link_menu "酒馆频道" "${manifest[JIUGUAN_LINK]:-}" ;;
+            2) open_link_menu "类脑频道" "${manifest[LEINAO_LINK]:-}" ;;
+            3) open_link_menu "旅程频道" "${manifest[LVCHENG_LINK]:-}" ;;
+            4) open_link_menu "棱镜频道" "${manifest[PRISM_LINK]:-}" ;;
+            5) open_link_menu "尾巴镇频道" "${manifest[WBZ_LINK]:-}" ;;
+            6) open_link_menu "喵喵电波频道" "${manifest[MMDB_LINK]:-}" ;;
+            7) open_link_menu "LOFI频道" "${manifest[LOFI_LINK]:-}" ;;
             *) echo -e "${RED}${BOLD}>> 无效选项，请重新输入。${NC}"; sleep 1 ;;
         esac
     done
@@ -2753,7 +2550,7 @@ while true; do
     IFS= read -r -n1 choice || { echo; exit 0; }; echo
     case "$choice" in
         0) echo -e "${RED}${BOLD}>> 脚本已退出，欢迎再次使用。${NC}"; sleep 0.5; clear; exit 0 ;;
-        1) start_tavern ;;
+        1) start_tavern; press_any_key ;;
         2) update_tavern ;;
         3) tavern_config_menu ;;
         4) plugin_menu ;;

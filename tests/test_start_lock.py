@@ -1,7 +1,7 @@
 """Startup locking regressions using real Linux locks and private processes.
 
 Run with: python3 tests/test_start_lock.py (Linux/WSL).
-No network requests or real SillyTavern/Gemini services are started.
+No network requests or real SillyTavern services are started.
 """
 import fcntl
 import os
@@ -69,14 +69,11 @@ start_tavern
 
     def test_sigkill_owner_keeps_live_service_locked_then_releases_automatically(self):
         test_safety.put(self.tavern / "start.sh", r'''#!/bin/bash
+echo "$TEST_SESSION_PID" > "$TEST_HOME/session.pid"
 echo "$BASHPID" > "$TEST_HOME/tavern.pid"
 command sleep 30
 ''')
         result = self.harness.run_bash(r'''
-trap() {
-    if [[ "$1" == cleanup_session ]]; then echo "$BASHPID" > "$TEST_HOME/session.pid"; fi
-    builtin trap "$@"
-}
 test_cleanup() {
     [[ "$test_service" =~ ^[0-9]+$ ]] && kill -KILL -- "-$test_service" 2>/dev/null || true
     [[ "$test_owner" =~ ^[0-9]+$ ]] && kill -KILL "$test_owner" 2>/dev/null || true
@@ -85,7 +82,7 @@ trap test_cleanup EXIT
 start_tavern &
 launcher=$!
 for ((i=0; i<200; i++)); do
-    [[ -f "$TEST_HOME/tavern.pid" && -f "$TEST_HOME/session.pid" ]] && break
+    [[ -s "$TEST_HOME/tavern.pid" && -s "$TEST_HOME/session.pid" ]] && break
     command sleep 0.01
 done
 test_owner=$(cat "$TEST_HOME/session.pid") || exit 10
@@ -130,17 +127,16 @@ start_tavern
         self.assertIsNone(process.poll())
         self.assert_lock_available()
 
-    def test_legacy_launcher_is_preserved_without_truncating_proxy_log(self):
+    def test_legacy_launcher_is_preserved(self):
         test_safety.put(self.tavern / "start.sh", "#!/bin/bash\nsleep 30\n")
         process = self.background_process(["bash", str(self.tavern / "start.sh")], self.tavern)
         self.legacy.mkdir()
-        log = self.home / "setup.log"
-        test_safety.put(log, b"x" * (5 * 1024 * 1024 + 1))
         result = self.harness.run_bash("start_tavern")
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIsNone(process.poll())
         self.assertTrue(self.legacy.is_dir())
-        self.assertEqual(log.stat().st_size, 5 * 1024 * 1024 + 1)
+        self.assertFalse((self.home / "calls").exists())
+        self.assert_lock_available()
 
     def test_nonempty_legacy_lock_is_not_deleted(self):
         test_safety.put(self.legacy / "user.txt", "keep this")
@@ -207,41 +203,33 @@ wait "$first"
         self.assertEqual(result.stdout.count("已有启动会话或服务仍在运行"), 6)
         self.assert_lock_available()
 
-    def test_orphan_proxy_is_detected_in_linked_mode(self):
-        test_safety.put(self.home / ".env", "START_MODE=2\n")
-        proxy = self.home / "Gemini-CLI-Termux"
-        test_safety.put(proxy / "run.py", "placeholder")
-        process = self.background_process(
-            ["bash", "-c", "exec -a python3 python3 -c 'import time; time.sleep(30)' run.py"], proxy, "python3")
+    def test_start_ignores_legacy_settings_and_never_executes_home_env(self):
+        for config in ("START_MODE=2\n", "START_MODE=invalid\n", "START_MODE='unfinished\n",
+                       'touch "$TEST_HOME/env-executed"\n'):
+            with self.subTest(config=config):
+                test_safety.put(self.home / ".env", config)
+                test_safety.put(self.home / "calls", "")
+                result = self.harness.run_bash("start_tavern")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((self.home / "calls").read_text().splitlines(),
+                                 [f"npm start cwd={self.tavern}", "unlock"])
+                self.assertFalse((self.home / "env-executed").exists())
+                self.assertEqual((self.home / ".env").read_text(), config)
+                self.assert_lock_available()
+
+    def test_launcher_failure_is_reported_and_releases_lock(self):
+        test_safety.put(self.tavern / "start.sh", "#!/bin/bash\nexit 42\n")
         result = self.harness.run_bash("start_tavern")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("现有服务仍在运行", result.stdout)
-        self.assertIsNone(process.poll())
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual((self.home / "calls").read_text(), "unlock\n")
         self.assert_lock_available()
 
     def test_sighup_stops_owned_service_and_releases_lock(self):
-        test_safety.put(self.tavern / "start.sh", '#!/bin/bash\necho "$BASHPID" > "$TEST_HOME/tavern.pid"\nsleep 30\n')
-        result = self.harness.run_bash(r'''
-trap() {
-    if [[ "$1" == cleanup_session ]]; then echo "$BASHPID" > "$TEST_HOME/session.pid"; fi
-    builtin trap "$@"
-}
-(
-    for ((i=0; i<200; i++)); do
-        if [[ -f "$TEST_HOME/tavern.pid" && -f "$TEST_HOME/session.pid" ]]; then
-            kill -HUP "$(cat "$TEST_HOME/session.pid")"
-            exit 0
-        fi
-        command sleep 0.01
-    done
-    exit 1
-) &
-controller=$!
-start_tavern
-status=$?
-wait "$controller" || exit 10
-exit "$status"
+        test_safety.put(self.tavern / "start.sh", r'''#!/bin/bash
+kill -HUP "$TEST_SESSION_PID"
+exec sleep 30
 ''')
+        result = self.harness.run_bash("start_tavern")
         self.assertEqual(result.returncode, 129, result.stderr)
         self.assertIn("unlock", (self.home / "calls").read_text())
         self.assert_lock_available()

@@ -12,15 +12,45 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 # ==== 版本号 ====
-INSTALL_VERSION=2026101501
+INSTALL_VERSION=2026122501
+# 只复用兼容的菜单。旧安装重新运行本脚本时也会获得直接启动功能。
+MIN_MENU_VERSION=2026122501
 
 # ==== 下载与文件校验（与菜单脚本保持一致）====
+# 只解析独立的十进制版本号。拒绝重复字段和超长数字，不执行清单内容。
+valid_version() {
+    [[ "$1" =~ ^[1-9][0-9]{0,17}$ ]]
+}
+
+get_version() {
+    local value
+    [ -f "$1" ] || return 1
+    value=$(grep "^$2=" "$1") || return 1
+    value=${value#*=}
+    value=${value%$'\r'}
+    valid_version "$value" || return 1
+    printf '%s\n' "$value"
+}
+
+# 同一操作中连续访问 GitHub 时，从上一条命令结束起至少间隔 10 秒。
+github_ready_at=0
+github_request() {
+    local delay=$((github_ready_at - SECONDS)) status=0
+    if (( delay > 0 )); then
+        echo -e "${CYAN}${BOLD}>> 等待 $delay 秒后继续访问 GitHub…${NC}" >&2
+        sleep "$delay" || return 1
+    fi
+    "$@" || status=$?
+    github_ready_at=$((SECONDS + 10))
+    return "$status"
+}
+
 download_resource() {
     local url="$1" output="$2" max_seconds="${3:-120}" progress="${4:-silent}"
     local -a display_args=(--silent --show-error)
     [ "$progress" = "progress" ] && display_args=(--progress-bar)
-    curl -fL "${display_args[@]}" --connect-timeout 10 --max-time "$max_seconds" \
-        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 2 \
+    github_request curl -fL "${display_args[@]}" --connect-timeout 10 --max-time "$max_seconds" \
+        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 10 \
         -o "$output" "$url"
 }
 
@@ -30,15 +60,11 @@ validate_resource() {
     case "$kind" in
         menu|install)
             bash -n "$file" || return 1
-            if [ "$kind" = "menu" ]; then
-                version=$(sed -n 's/^MENU_VERSION=\([0-9][0-9]*\)$/\1/p' "$file" | head -n1)
-            else
-                version=$(sed -n 's/^INSTALL_VERSION=\([0-9][0-9]*\)$/\1/p' "$file" | head -n1)
+            version=$(get_version "$file" "${kind^^}_VERSION") || return 1
+            if [ "$kind" = menu ] && [ "$version" -lt "${MIN_MENU_VERSION:-1}" ]; then
+                return 1
             fi
-            [ -n "$version" ] && { [ -z "$expected" ] || [ "$version" = "$expected" ]; }
-            ;;
-        env)
-            bash -n "$file" && grep -qE "^START_MODE=[\"']?[12][\"']?[[:space:]]*(#.*)?$" "$file"
+            [ -z "$expected" ] || [ "$version" = "$expected" ]
             ;;
         font)
             node - "$file" <<'JS'
@@ -88,9 +114,47 @@ download_validated() {
     return 1
 }
 
+install_st_deps() {
+    local attempt required_node
+    required_node=$(node -p 'const p=JSON.parse(require("fs").readFileSync("package.json", "utf8")); (p.engines && p.engines.node) || "未指定"') || {
+        echo -e "${RED}${BOLD}>> 无法读取酒馆运行环境要求，已中止依赖安装。${NC}"
+        return 1
+    }
+    echo -e "${CYAN}${BOLD}>> 当前 Node.js：$(node -v)，酒馆版本要求：${required_node}${NC}"
+    for attempt in 1 2 3; do
+        echo -e "${CYAN}${BOLD}>> 正在安装 SillyTavern 依赖（第 $attempt/3 次）…${NC}"
+        if NODE_ENV=production npm install --engine-strict --no-audit --no-fund --loglevel=error --omit=dev --prefer-offline; then
+            return 0
+        fi
+        # 保留可用模块和共享缓存，避免网络错误时扩大下载量。
+        if [ "$attempt" -lt 3 ]; then
+            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，3 秒后重试…${NC}"
+            sleep 3
+        fi
+    done
+    echo -e "${YELLOW}${BOLD}>> 若日志提示 EBADENGINE，请升级 Node.js 至 ${required_node} 后重试。${NC}"
+    return 1
+}
+
+# 安装与菜单共用同一个运行锁，避免重装与运行或恢复同时修改文件。
+acquire_install_lock() {
+    local lock="$HOME/.st_run.flock"
+    if [ -L "$lock" ] || { [ -e "$lock" ] && [ ! -f "$lock" ]; }; then
+        echo -e "${RED}${BOLD}>> 运行锁路径异常，已中止安装。${NC}"
+        return 1
+    fi
+    if ! { exec {install_fd}>>"$lock"; } 2>/dev/null || ! flock -n "$install_fd"; then
+        echo -e "${RED}${BOLD}>> 无法获取运行锁，请停止酒馆及其他安装或维护操作后重试。${NC}"
+        return 1
+    fi
+}
+
 validate_tavern_installation() {
-    local directory="$1"
-    [ -s "$directory/server.js" ] && [ -s "$directory/package.json" ] || return 1
+    local directory="$1" file
+    [[ -d "$directory" && ! -L "$directory" ]] || return 1
+    for file in "$directory/server.js" "$directory/package.json"; do
+        [[ -f "$file" && -s "$file" && ! -L "$file" ]] || return 1
+    done
     node - "$directory/package.json" <<'JS'
 const fs = require('fs');
 try {
@@ -103,10 +167,16 @@ JS
 # =========================================================================
 # 步骤 1/8：环境检测
 # =========================================================================
+echo -e "${CYAN}${BOLD}SillyTavern-Termux 安装脚本 · $INSTALL_VERSION${NC}"
 echo -e "\n${CYAN}${BOLD}==== 步骤 1/8：环境检测 ====${NC}"
 if [ -z "$PREFIX" ] || [[ "$PREFIX" != "/data/data/com.termux/files/usr" ]]; then
     echo -e "${RED}${BOLD}>> 检测到非 Termux 环境，请在 Termux 中执行此脚本！${NC}"
     exit 1
+fi
+
+install_fd=""
+if command -v flock >/dev/null 2>&1; then
+    acquire_install_lock || exit 1
 fi
 
 STORAGE_DIR="$HOME/storage/shared"
@@ -116,7 +186,7 @@ if [ ! -d "$STORAGE_DIR" ]; then
         echo -e "${YELLOW}${BOLD}>> 警告：'termux-setup-storage' 命令不存在，部分功能可能无法访问存储。${NC}"
     else
         termux-setup-storage
-        echo -e "${CYAN}${BOLD}>> 请在弹出的窗口中点击“允许”授权，正在等待授权结果...${NC}"
+        echo -e "${CYAN}${BOLD}>> 请在弹出的窗口中点击「允许」授权，正在等待授权结果...${NC}"
         max_wait_time=15
         for ((i=0; i<max_wait_time; i++)); do
             [ -d "$STORAGE_DIR" ] && break
@@ -140,8 +210,10 @@ echo -e "\n${CYAN}${BOLD}==== 步骤 2/8：更新包管理器 ====${NC}"
 mirror_source="$PREFIX/etc/termux/mirrors/europe/packages.termux.dev"
 mirror_target="$PREFIX/etc/termux/chosen_mirrors"
 if [ -f "$mirror_source" ]; then
-    mkdir -p "$(dirname "$mirror_target")"
-    ln -sf "$mirror_source" "$mirror_target"
+    if ! mkdir -p "$(dirname "$mirror_target")" || ! ln -sfn "$mirror_source" "$mirror_target"; then
+        echo -e "${RED}${BOLD}>> 镜像配置失败，已中止安装。${NC}"
+        exit 1
+    fi
     echo -e "${GREEN}${BOLD}>> 已配置 Termux 官方镜像源。${NC}"
 else
     echo -e "${YELLOW}${BOLD}>> 未检测到官方镜像配置，保留当前镜像配置。${NC}"
@@ -161,7 +233,7 @@ echo -e "${GREEN}${BOLD}>> 步骤 2/8 完成：包管理器已更新。${NC}"
 # =========================================================================
 echo -e "\n${CYAN}${BOLD}==== 步骤 3/8：安装依赖 ====${NC}"
 for dep in git curl zip unzip flock; do
-    if ! command -v $dep >/dev/null 2>&1; then
+    if ! command -v "$dep" >/dev/null 2>&1; then
         echo -e "${YELLOW}${BOLD}>> 检测到未安装：$dep，正在安装...${NC}"
         package="$dep"
         [ "$dep" = "flock" ] && package="util-linux"
@@ -198,6 +270,9 @@ for dep in git curl zip unzip flock node npm; do
         exit 1
     fi
 done
+if [ -z "${install_fd:-}" ]; then
+    acquire_install_lock || exit 1
+fi
 if ! npm config set prefix "$PREFIX"; then
     echo -e "${RED}${BOLD}>> npm 配置失败，已中止安装，请检查配置文件权限。${NC}"
     exit 1
@@ -253,7 +328,7 @@ else
         echo -e "${YELLOW}${BOLD}>> 现有文件与数据已保留，请先备份并确认安装来源后再继续。${NC}"
         exit 1
     fi
-    if git clone https://github.com/SillyTavern/SillyTavern "$HOME/SillyTavern"; then
+    if github_request git clone https://github.com/SillyTavern/SillyTavern "$HOME/SillyTavern"; then
         echo -e "${GREEN}${BOLD}>> 步骤 5/8 完成：SillyTavern 仓库已克隆。${NC}"
     else
         echo -e "${RED}${BOLD}>> 仓库克隆失败，请检查网络连接。${NC}"
@@ -268,38 +343,22 @@ if ! validate_tavern_installation "$HOME/SillyTavern"; then
 fi
 
 # =========================================================================
-# 步骤 6/8：下载菜单脚本与配置文件
+# 步骤 6/8：安装管理菜单
 # =========================================================================
-echo -e "\n${CYAN}${BOLD}==== 步骤 6/8：下载菜单脚本与配置文件 ====${NC}"
+echo -e "\n${CYAN}${BOLD}==== 步骤 6/8：安装管理菜单 ====${NC}"
 MENU_PATH="$HOME/Menu.sh"
-ENV_PATH="$HOME/.env"
 MENU_URL="https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/Menu.sh"
-ENV_URL="https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/.env"
 
 if validate_resource "$MENU_PATH" menu; then
-    echo -e "${YELLOW}${BOLD}>> Menu.sh 已存在，跳过下载。${NC}"
+    echo -e "${YELLOW}${BOLD}>> 已有兼容的 Menu.sh，跳过下载。${NC}"
 else
-    download_validated "$MENU_URL" "$MENU_PATH" menu \
-    || { echo -e "${RED}${BOLD}>> Menu.sh 下载或校验失败，已中止安装！${NC}"; exit 1; }
-fi
-
-if validate_resource "$ENV_PATH" env; then
-    echo -e "${YELLOW}${BOLD}>> .env 已存在，跳过下载。${NC}"
-else
-    if [ -e "$ENV_PATH" ] || [ -L "$ENV_PATH" ]; then
-        echo -e "${RED}${BOLD}>> .env 配置校验失败，已中止安装。${NC}"
-        echo -e "${YELLOW}${BOLD}>> 原配置已保留，请检查 START_MODE 与文件语法后重试。${NC}"
+    echo -e "${CYAN}${BOLD}>> 正在获取新版 Menu.sh…${NC}"
+    if ! download_validated "$MENU_URL" "$MENU_PATH" menu; then
+        echo -e "${RED}${BOLD}>> Menu.sh 下载、版本校验或替换失败，已中止安装。${NC}"
         exit 1
     fi
-    download_validated "$ENV_URL" "$ENV_PATH" env "" 30 \
-    || { echo -e "${RED}${BOLD}>> .env 下载或校验失败，已中止安装！${NC}"; exit 1; }
 fi
-
-if ! source "$ENV_PATH"; then
-    echo -e "${RED}${BOLD}>> .env 配置加载失败，已中止安装。${NC}"
-    exit 1
-fi
-echo -e "${GREEN}${BOLD}>> 步骤 6/8 完成：菜单脚本与配置文件已就绪。${NC}"
+echo -e "${GREEN}${BOLD}>> 步骤 6/8 完成：菜单脚本已就绪。${NC}"
 
 # =========================================================================
 # 步骤 7/8：配置菜单自启动
@@ -319,8 +378,10 @@ if ! touch "$PROFILE_FILE"; then
     echo -e "${RED}${BOLD}>> 无法创建或访问启动配置文件：${PROFILE_FILE}${NC}"
     exit 1
 fi
+# 自启动行保留字面量 $HOME，在下次进入终端时解析。
+# shellcheck disable=SC2016
 if ! grep -qE '^[[:space:]]*bash[[:space:]]+\$HOME/Menu\.sh[[:space:]]*(#.*)?$' "$PROFILE_FILE"; then
-    if ! printf '\n# SillyTavern-Termux 菜单自启动\nbash $HOME/Menu.sh\n' >> "$PROFILE_FILE"; then
+    if ! printf '\n# SillyTavern-Termux 菜单自启动\n%s\n' "bash \$HOME/Menu.sh" >> "$PROFILE_FILE"; then
         echo -e "${RED}${BOLD}>> 写入菜单自启动失败，已中止安装，请检查：${PROFILE_FILE}${NC}"
         exit 1
     fi
@@ -335,49 +396,17 @@ fi
 # =========================================================================
 echo -e "\n${CYAN}${BOLD}==== 步骤 8/8：安装 SillyTavern 依赖 ====${NC}"
 cd "$HOME/SillyTavern" || { echo -e "${RED}${BOLD}>> 进入 SillyTavern 目录失败！${NC}"; exit 1; }
-export NODE_ENV=production
-required_node=$(node -p 'const p=JSON.parse(require("fs").readFileSync("package.json", "utf8")); (p.engines && p.engines.node) || "未指定"') || {
-    echo -e "${RED}${BOLD}>> 无法读取酒馆运行环境要求，已中止依赖安装。${NC}"; exit 1;
-}
-echo -e "${CYAN}${BOLD}>> 当前 Node.js：$(node -v)，酒馆版本要求：${required_node}${NC}"
-
-retry_count=0
-max_retries=3
-install_success=0
-
-while [ $retry_count -lt $max_retries ]; do
-    if [ $retry_count -eq 0 ]; then
-        echo -e "${CYAN}${BOLD}>> 正在安装 SillyTavern 依赖，请耐心等待…${NC}"
-    else
-        echo -e "${YELLOW}${BOLD}>> 重试安装依赖（第 $retry_count 次）…${NC}"
-    fi
-
-    if npm install --engine-strict --no-audit --no-fund --loglevel=error --omit=dev --prefer-offline; then
-        install_success=1
-        break
-    else
-        retry_count=$((retry_count + 1))
-        if [ $retry_count -lt $max_retries ]; then
-            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，正在清理缓存并准备重试…${NC}"
-            [ -d node_modules ] && rm -rf node_modules
-            [ -d "$HOME/.npm/_cacache" ] && npm cache clean --force
-            sleep 3
-        fi
-    fi
-done
-
-if [ $install_success -eq 1 ]; then
-    echo -e "${GREEN}${BOLD}>> 步骤 8/8 完成：SillyTavern 依赖已安装。${NC}"
-else
-    echo -e "${RED}${BOLD}>> 依赖安装失败，已重试 $max_retries 次，请检查网络连接或日志信息。${NC}"
-    echo -e "${YELLOW}${BOLD}>> 若日志提示 EBADENGINE，请升级 Node.js 至 ${required_node} 后重试。${NC}"
+if ! install_st_deps; then
+    echo -e "${RED}${BOLD}>> 依赖安装失败，已尝试 3 次，请检查网络连接或日志信息。${NC}"
     exit 1
 fi
+exec {install_fd}>&-
+echo -e "${GREEN}${BOLD}>> 步骤 8/8 完成：SillyTavern 依赖已安装。${NC}"
 
 # =========================================================================
 # 安装完成，进入主菜单
 # =========================================================================
 echo -e "\n${GREEN}${BOLD}==== 安装完成！即将启动主菜单 ====${NC}\n"
 echo -e "${CYAN}${BOLD}>> 按任意键进入主菜单...${NC}"
-read -n1 -s
+IFS= read -r -n1 -s
 exec bash "$HOME/Menu.sh"

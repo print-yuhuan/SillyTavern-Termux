@@ -11,18 +11,17 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import signal
 import stat
 import struct
 import subprocess
 import tempfile
-import time
 import unittest
 import zipfile
 
 PROJECT = Path(__file__).resolve().parent.parent
 MENU = (PROJECT / "Menu.sh").read_text(encoding="utf-8")
 INSTALL = (PROJECT / "Install.sh").read_text(encoding="utf-8")
+MENU_VERSION = re.search(r"(?m)^MENU_VERSION=([0-9]+)$", MENU).group(1)
 FUNCTIONS = MENU.split("# 主菜单循环", 1)[0]
 INSTALL_HELPERS = INSTALL.split("# 步骤 1/8：环境检测", 1)[0]
 NODE = shutil.which("node") or "/mnt/c/Program Files/nodejs/node.exe"
@@ -32,8 +31,10 @@ press_any_key() { :; }
 clear() { :; }
 sleep() { :; }
 check_storage_permission() { return 0; }
-termux-wake-lock() { :; }
+# Signal tests target the session that acquired the wake lock.
+termux-wake-lock() { export TEST_SESSION_PID="$BASHPID"; }
 termux-wake-unlock() { echo unlock >> "$TEST_HOME/calls"; }
+curl() { echo 'UNEXPECTED CURL BLOCKED' >&2; return 90; }
 pkg() { printf 'pkg %s\n' "$*" >> "$TEST_HOME/calls"; return 0; }
 npm() { printf 'npm %s cwd=%s\n' "$*" "$PWD" >> "$TEST_HOME/calls"; return 0; }
 pkill() { echo 'GLOBAL PKILL BLOCKED' >&2; return 90; }
@@ -57,6 +58,20 @@ safe_mv() {
 }
 rm() { safe_rm "$@"; }
 mv() { safe_mv "$@"; }
+'''
+
+MENU_DOWNLOAD = r'''
+curl() {
+    local destination
+    while (( $# )); do
+        case "$1" in
+            -o) destination=$2; shift ;;
+            https://*) [[ "$1" == */Menu.sh ]] || return 1 ;;
+        esac
+        shift
+    done
+    printf '#!/bin/bash\nMENU_VERSION=%s\nexit 0\n' "$TEST_MENU_VERSION" > "$destination"
+}
 '''
 
 
@@ -90,7 +105,6 @@ class SafetyTests(unittest.TestCase):
         put(self.tavern / "public/old.txt", "old public")
         put(self.tavern / "package.json", json.dumps({"name": "sillytavern", "engines": {"node": ">=20"}}))
         put(self.tavern / "server.js", "// original server\n")
-        put(self.home / ".env", "START_MODE=1\n")
         put(self.home / ".termux/font.ttf", bytes.fromhex("000100000001000000000000") + struct.pack(">4sIII", b"test", 0, 28, 0))
         self.make_node_bridge()
         self.make_zip_stub()
@@ -148,8 +162,10 @@ with zipfile.ZipFile(destination,'w') as z:
             script = source + "\n" + COMMON + "\n" + body
         path = self.root / "case.sh"
         put(path, script)
-        env = dict(os.environ, TEST_ROOT=str(self.root), TEST_HOME=str(self.home),
-                   TEST_NODE=NODE, PREFIX=str(self.root / "prefix"),
+        # Real Git operations (including fetch) may use local fixture repositories only.
+        env = dict(os.environ, TEST_ROOT=str(self.root), TEST_HOME=str(self.home), HOME=str(self.home),
+                   TEST_NODE=NODE, TEST_MENU_VERSION=MENU_VERSION, PREFIX=str(self.root / "prefix"),
+                   GIT_ALLOW_PROTOCOL="file", GIT_TERMINAL_PROMPT="0",
                    PATH=str(self.bin) + os.pathsep + os.environ["PATH"])
         result = subprocess.run(["bash", str(path)], input=stdin, text=True, capture_output=True,
                                 cwd=self.home, env=env, timeout=timeout)
@@ -213,13 +229,14 @@ download_validated stub "$TEST_HOME/Menu.sh" menu 2
         self.assertNotEqual(bad.returncode, 0)
         self.assertEqual(good.returncode, 0, good.stderr)
 
-    def test_config_schema_validation(self):
-        for value, valid in [("START_MODE=1", True), ("START_MODE='2'", True),
-                             ('START_MODE="1" # local', True), ("START_MODE=3", False), ("PARTIAL=1", False)]:
-            with self.subTest(value=value):
-                put(self.home / "config", value + "\n")
-                result = self.run_bash('validate_resource "$TEST_HOME/config" env', source=INSTALL_HELPERS)
-                self.assertEqual(result.returncode == 0, valid)
+    def test_update_manifest_versions_match_scripts(self):
+        manifest = (PROJECT / ".env").read_text(encoding="utf-8")
+        for name, script in (("MENU_VERSION", MENU), ("INSTALL_VERSION", INSTALL)):
+            with self.subTest(name=name):
+                pattern = rf"(?m)^{name}=([0-9]+)$"
+                values = re.findall(pattern, script)
+                self.assertEqual(len(values), 1)
+                self.assertEqual(re.findall(pattern, manifest), values)
 
     def test_installer_stops_when_package_install_fails(self):
         result = self.run_bash(r'''
@@ -233,39 +250,38 @@ pkg() { [[ "$1" != install ]]; }
     def test_installer_fresh_install_completes(self):
         self.assertEqual(self.tavern.parent, self.home)
         shutil.rmtree(self.tavern)
-        result = self.run_bash(r'''
+        result = self.run_bash(MENU_DOWNLOAD + r'''
 git() {
     mkdir -p "$TEST_HOME/SillyTavern/.git"
     printf '{"name":"sillytavern","engines":{"node":">=20"}}' > "$TEST_HOME/SillyTavern/package.json"
     printf '// server\n' > "$TEST_HOME/SillyTavern/server.js"
 }
-curl() { while [[ "$1" != '-o' ]]; do shift; done; printf '#!/bin/bash\nMENU_VERSION=20261013\nexit 0\n' > "$2"; }
 ''', 'x', INSTALL, True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('安装完成', result.stdout)
         self.assertIn('npm install --engine-strict', (self.home / 'calls').read_text())
         self.assertTrue((self.tavern / 'server.js').exists())
+        self.assertFalse((self.home / '.env').exists())
 
     def test_installer_repairs_preexisting_partial_menu(self):
         (self.tavern / '.git').mkdir()
         put(self.home / 'Menu.sh', 'if broken\n')
-        result = self.run_bash(r'''
-git() { return 0; }
-curl() { while [[ "$1" != '-o' ]]; do shift; done; printf '#!/bin/bash\nMENU_VERSION=20261013\nexit 0\n' > "$2"; }
-''', 'x', INSTALL, True)
+        result = self.run_bash(MENU_DOWNLOAD + 'git() { return 0; }', 'x', INSTALL, True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('if broken', (self.home / 'Menu.sh').read_text())
         self.assert_old_data()
 
-    def test_installer_keeps_invalid_local_config_for_manual_repair(self):
+    def test_installer_ignores_and_preserves_existing_home_env(self):
         (self.tavern / '.git').mkdir()
-        put(self.home / 'Menu.sh', 'MENU_VERSION=20261013\nexit 0\n')
-        original = "START_MODE='unfinished\n"
-        put(self.home / '.env', original)
-        result = self.run_bash('git() { return 0; }', source=INSTALL, installer=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.home / '.env').read_text(), original)
-        self.assertIn('原配置已保留', result.stdout)
+        put(self.home / 'Menu.sh', f'MENU_VERSION={MENU_VERSION}\nexit 0\n')
+        for original in ("VALUE='unfinished\n", 'touch "$TEST_HOME/env-executed"\n'):
+            with self.subTest(original=original):
+                put(self.home / '.env', original)
+                result = self.run_bash('git() { return 0; }', 'x', INSTALL, True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("安装完成", result.stdout)
+                self.assertEqual((self.home / '.env').read_text(), original)
+                self.assertFalse((self.home / 'env-executed').exists())
 
     def test_installer_stops_when_both_node_packages_fail(self):
         result = self.run_bash(r'''
@@ -304,9 +320,33 @@ pkg() { if [[ "$1" == list-all ]]; then echo 'nodejs-lts/test'; elif [[ "$1" == 
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("依赖修复完成", result.stdout)
 
+    def test_retry_does_not_purge_existing_modules_or_shared_cache(self):
+        module = self.tavern / "node_modules/working/index.js"
+        cache = self.home / ".npm/_cacache/saved"
+        put(module, "working")
+        put(cache, "cached")
+        result = self.run_bash(r'''
+cd "$TEST_HOME/SillyTavern" || exit 1
+npm() { echo "$1" >> "$TEST_HOME/calls"; return 1; }
+install_st_deps
+''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["install"] * 3)
+        self.assertEqual(module.read_text(), "working")
+        self.assertEqual(cache.read_text(), "cached")
+
     def test_latest_code_still_repairs_dependencies(self):
         (self.tavern / ".git").mkdir()
-        result = self.run_bash('git() { case "$1" in rev-parse) echo same;; fetch) return 0;; esac; }; update_tavern')
+        result = self.run_bash(r'''
+git() {
+    case "$1" in
+        rev-parse) echo same ;;
+        fetch) return 0 ;;
+        symbolic-ref) echo refs/heads/release ;;
+    esac
+}
+update_tavern
+''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("npm install --engine-strict", (self.home / "calls").read_text())
 
@@ -437,7 +477,8 @@ import_tavern_data
     def test_self_update_rejects_bad_payloads(self):
         put(self.home / "Menu.sh", "MENU_VERSION=1\n")
         put(self.home / "Install.sh", "INSTALL_VERSION=1\n")
-        for payload in ["<html>error</html>", "", "MENU_VERSION=2\nif broken", "MENU_VERSION=3\nexit 0"]:
+        for payload in ["<html>error</html>", "", "MENU_VERSION=2\nif broken",
+                        "MENU_VERSION=3\nexit 0", "MENU_VERSION=2\nMENU_VERSION=1\n"]:
             with self.subTest(payload=payload):
                 put(self.home / "payload", payload)
                 result = self.run_bash(r'''
@@ -449,14 +490,46 @@ curl() {
 }
 check_update
 ''')
+                self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((self.home / "Menu.sh").read_text(), "MENU_VERSION=1\n")
                 self.assertNotIn("Menu.sh 已更新", result.stdout)
                 self.assertFalse(list(self.home.glob("*.download.*")))
 
+    def test_invalid_manifest_returns_failure_without_downloading_scripts(self):
+        put(self.home / "Menu.sh", "MENU_VERSION=1\n")
+        for menu in ("", "0", "1=2", "9" * 100, "2\nMENU_VERSION=1", "$(touch BAD)"):
+            with self.subTest(menu=menu):
+                put(self.home / "manifest", f"INSTALL_VERSION=1\nMENU_VERSION={menu}\n")
+                result = self.run_bash(r'''
+download_resource() { cat "$TEST_HOME/manifest" > "$2"; }
+download_validated() { touch "$TEST_HOME/downloaded"; }
+check_update
+''')
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((self.home / "downloaded").exists())
+                self.assertFalse((self.home / "BAD").exists())
+                self.assertFalse(list(self.home.glob(".env.remote.*")))
+
+    def test_community_menu_uses_remote_links_as_data(self):
+        put(self.home / "manifest", "INSTALL_VERSION=1\r\nMENU_VERSION=2\r\n"
+            "JIUGUAN_LINK=https://example.invalid/invite?key=a=b\r\n"
+            "LEINAO_LINK=file:///ignored\r\ntouch BAD\r\n")
+        result = self.run_bash(r'''
+download_resource() { cat "$TEST_HOME/manifest" > "$2"; }
+open_link_menu() { printf '%s\n' "$2" >> "$TEST_HOME/opened"; }
+community_links_menu
+''', "1\n2\n0\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "opened").read_text().splitlines(),
+                         ["https://example.invalid/invite?key=a=b", ""])
+        self.assertFalse((self.home / "BAD").exists())
+        self.assertFalse(list(self.home.glob(".env.remote.*")))
+
     def test_self_update_success_preserves_local_env(self):
         put(self.home / "Menu.sh", "MENU_VERSION=1\n")
         put(self.home / "Install.sh", "INSTALL_VERSION=1\n")
-        original_env = (self.home / ".env").read_text()
+        original_env = "USER_SETTING=keep\n"
+        put(self.home / ".env", original_env)
         result = self.run_bash(r'''
 curl() {
     local destination
@@ -481,37 +554,38 @@ check_update
         result = self.run_bash('ip() { return 1; }; ifconfig() { printf "wlan0: flags=UP\\n    inet 192.168.1.10 netmask 255.255.255.0\\n"; }; get_lan_ipv4')
         self.assertEqual(result.stdout.strip(), "192.168.1.10")
 
-    def test_non_git_uninstall_removes_tavern(self):
+    def test_non_git_uninstall_removes_tavern_and_preserves_home_env(self):
         put(self.home / "Menu.sh", "menu")
+        put(self.home / ".env", "USER_SETTING=keep\n")
+        profile = self.home / ".bashrc"
+        original = '# bash $TEST_HOME/Menu.sh\nalias old="bash $TEST_HOME/Menu.sh.old"\n'
+        put(profile, original + "# SillyTavern-Termux 菜单自启动\nbash $TEST_HOME/Menu.sh\n")
         result = self.run_bash("uninstall_all", "y")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.tavern.exists())
         self.assertFalse((self.home / "Menu.sh").exists())
+        self.assertEqual((self.home / ".env").read_text(), "USER_SETTING=keep\n")
+        self.assertEqual(profile.read_text(), original)
 
     def test_failed_cd_does_not_call_git_or_npm(self):
         result = self.run_bash('cd() { return 1; }; git() { echo wrong >> "$TEST_HOME/calls"; }; update_tavern')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.home / "calls").exists())
 
-    def test_start_only_cleans_owned_proxy(self):
-        put(self.home / ".env", "START_MODE=2\n")
-        put(self.home / "Gemini-CLI-Termux/run.py", "placeholder")
-        put(self.tavern / "start.sh", "#!/bin/bash\nsleep 0.2\nexit 0\n")
+    def test_normal_start_runs_only_local_launcher_and_leaves_other_processes_alive(self):
+        put(self.tavern / "start.sh", '#!/bin/bash\npwd > "$TEST_HOME/started-in"\n')
         other = subprocess.Popen(["sleep", "30"])
         def cleanup_other():
             if other.poll() is None:
                 other.terminate()
             other.wait(timeout=2)
         self.addCleanup(cleanup_other)
-        result = self.run_bash(r'''
-python() { echo "$BASHPID" > "$TEST_HOME/proxy.pid"; command sleep 30; }
-start_tavern
-''')
+        result = self.run_bash("start_tavern")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "started-in").read_text().strip(), str(self.tavern))
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["unlock"])
         self.assertIsNone(other.poll())
         self.assertFalse((self.home / ".st_run.lock").exists())
-        proxy = int((self.home / "proxy.pid").read_text())
-        self.assertFalse(Path(f"/proc/{proxy}").exists())
 
     def test_duplicate_start_keeps_existing_lock(self):
         with (self.home / ".st_run.flock").open("a") as lock:
@@ -522,47 +596,21 @@ start_tavern
             self.assertTrue((self.home / ".st_run.flock").is_file())
 
     def test_start_sigterm_cleans_process_group_and_unlocks(self):
-        put(self.tavern / 'start.sh', '#!/bin/bash\necho "$BASHPID" > "$TEST_HOME/tavern.pid"\nsleep 30\n')
-        result = self.run_bash(r'''
-trap() {
-    if [[ "$1" == cleanup_session ]]; then echo "$BASHPID" > "$TEST_HOME/session.pid"; fi
-    builtin trap "$@"
-}
-(
-    for ((i=0; i<100; i++)); do
-        if [[ -f "$TEST_HOME/tavern.pid" && -f "$TEST_HOME/session.pid" ]]; then
-            kill -TERM "$(cat "$TEST_HOME/session.pid")"
-            exit 0
-        fi
-        command sleep 0.02
-    done
-    exit 1
-) &
-controller=$!
-start_tavern
-status=$?
-wait "$controller" || exit 10
-exit "$status"
+        for ignore_term in (False, True):
+            with self.subTest(ignore_term=ignore_term):
+                put(self.tavern / "start.sh", ("trap '' TERM\n" if ignore_term else "") + r'''
+echo "$BASHPID" > "$TEST_HOME/tavern.pid"
+kill -TERM "$TEST_SESSION_PID"
+sleep 15
 ''')
-        self.assertEqual(result.returncode, 143, result.stderr)
-        self.assertFalse((self.home / '.st_run.lock').exists())
-        self.assertIn('unlock', (self.home / 'calls').read_text())
-        tavern_pid = int((self.home / 'tavern.pid').read_text())
-        self.assertFalse(Path(f'/proc/{tavern_pid}').exists())
-
-    def test_owned_proxy_ignoring_term_is_still_reaped(self):
-        put(self.home / '.env', 'START_MODE=2\n')
-        put(self.home / 'Gemini-CLI-Termux/run.py', 'placeholder')
-        put(self.tavern / 'start.sh', '#!/bin/bash\nsleep 0.2\n')
-        started = time.monotonic()
-        result = self.run_bash(r'''
-python() { trap '' TERM; echo "$BASHPID" > "$TEST_HOME/proxy.pid"; command sleep 30; }
-start_tavern
-''')
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(time.monotonic() - started, 12)
-        proxy = int((self.home / 'proxy.pid').read_text())
-        self.assertFalse(Path(f'/proc/{proxy}').exists())
+                put(self.home / "calls", "")
+                result = self.run_bash("start_tavern", timeout=12)
+                self.assertEqual(result.returncode, 143, result.stderr)
+                self.assertEqual((self.home / "calls").read_text(), "unlock\n")
+                tavern_pid = int((self.home / "tavern.pid").read_text())
+                self.assertFalse(Path(f"/proc/{tavern_pid}").exists())
+                with (self.home / ".st_run.flock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_restore_lock_prevents_concurrent_commit(self):
         self.data_archive()
@@ -581,16 +629,30 @@ start_tavern
         self.assert_old_data()
         self.assertIn('未包含 data 目录', result.stdout)
 
-    def test_download_implementations_remain_consistent(self):
-        self.assertIn("if ! git reset --hard origin/release; then", MENU)
-        for name in ("download_resource", "validate_resource", "download_validated"):
+    def test_standalone_scripts_share_the_same_helpers(self):
+        for name in ("valid_version", "get_version", "github_request", "download_resource",
+                     "validate_resource", "download_validated", "install_st_deps",
+                     "validate_tavern_installation"):
             pattern = rf"(?ms)^{name}\(\) \{{\n.*?^\}}"
             self.assertEqual(re.search(pattern, MENU).group(), re.search(pattern, INSTALL).group())
 
     def test_download_policy_has_timeouts_retries_and_resource_limits(self):
         result = self.run_bash('curl() { printf "%s\\n" "$*"; }; download_resource stub "$TEST_HOME/download" 900 progress')
-        for option in ["--connect-timeout 10", "--max-time 900", "--speed-time 30", "--retry 2", "--progress-bar"]:
+        for option in ["--connect-timeout 10", "--max-time 900", "--speed-time 30", "--retry 2",
+                       "--retry-delay 10", "--progress-bar"]:
             self.assertIn(option, result.stdout)
+
+    def test_consecutive_github_requests_are_paced_even_after_failure(self):
+        result = self.run_bash(r'''
+sleep() { echo "sleep $1"; }
+curl() { echo curl; return 22; }
+git() { echo git; }
+SECONDS=0
+github_request curl || [[ $? = 22 ]] || exit 1
+github_request git
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["curl", "sleep 10", "git"])
 
     def test_failure_prompt_is_red_and_success_prompt_is_green(self):
         bad = self.run_bash('pkg() { return 1; }; fix_dependencies')

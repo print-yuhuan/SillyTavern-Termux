@@ -2,6 +2,7 @@
 
 All installs run against test_safety's private HOME with package/network stubs.
 """
+import fcntl
 import unittest
 
 import test_safety
@@ -21,7 +22,8 @@ class InstallerReviewTests(unittest.TestCase):
         self.addCleanup(self.harness.doCleanups)
         self.home = self.harness.home
         (self.harness.tavern / ".git").mkdir()
-        test_safety.put(self.home / "Menu.sh", r'''MENU_VERSION=1
+        test_safety.put(self.home / "Menu.sh", rf'''MENU_VERSION={test_safety.MENU_VERSION}
+flock -n "$TEST_HOME/.st_run.flock" true || exit 9
 printf 'entered\n' > "$TEST_HOME/menu-entered"
 ''')
 
@@ -76,6 +78,39 @@ printf 'entered\n' > "$TEST_HOME/menu-entered"
         self.assert_stopped_before_dependencies(result)
         self.assertIn("无法创建或访问启动配置文件", result.stdout)
         self.assertNotIn("已配置菜单自启动", result.stdout)
+
+    def test_reinstall_upgrades_old_menu_before_launch(self):
+        test_safety.put(self.home / "Menu.sh", "MENU_VERSION=2026101604\nexit 10\n")
+        result = self.install(test_safety.MENU_DOWNLOAD)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"MENU_VERSION={test_safety.MENU_VERSION}", (self.home / "Menu.sh").read_text())
+        self.harness.assert_old_data()
+
+    def test_stale_download_does_not_replace_or_run_previous_menu(self):
+        original = 'MENU_VERSION=2026101604\ntouch "$TEST_HOME/old-menu-ran"\n'
+        test_safety.put(self.home / "Menu.sh", original)
+        result = self.install("TEST_MENU_VERSION=2026101604\n" + test_safety.MENU_DOWNLOAD)
+        self.assert_stopped_before_dependencies(result)
+        self.assertEqual((self.home / "Menu.sh").read_text(), original)
+        self.assertFalse((self.home / "old-menu-ran").exists())
+        self.assertFalse(list(self.home.glob("*.download.*")))
+
+    def test_reinstall_keeps_a_newer_menu(self):
+        newer = 'MENU_VERSION=2999123101\nexit 0\n'
+        test_safety.put(self.home / "Menu.sh", newer)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.home / "Menu.sh").read_text(), newer)
+
+    def test_reinstall_blocked_while_tavern_is_running(self):
+        with (self.home / ".st_run.flock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("运行锁", result.stdout)
+        self.assertFalse((self.home / "calls").exists())
+        self.assertFalse((self.home / ".bashrc").exists())
+        self.harness.assert_old_data()
 
     def test_profile_append_failure_is_reported(self):
         result = self.install(r'''
