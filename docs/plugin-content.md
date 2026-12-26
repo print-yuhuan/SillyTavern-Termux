@@ -1,121 +1,90 @@
 # 插件说明规范与资料来源
 
-资料核对日期：2026-10-16。适用范围：`Menu.sh` 的插件列表与详情页，以及 README 的插件摘要。
+[返回项目首页](../README.md) · [安装与卸载范围](#安装与卸载范围) · [署名与许可](#署名与许可) · [使用须知与资料来源](#使用须知与资料来源) · [终端展示规范](#终端展示规范)
 
-配色基准为 `cc0e75b`，按该提交的菜单和详情页逐项恢复。新增的参考文档、交流反馈与许可说明，分别沿用原仓库地址、群号与版权行的颜色。
+在主菜单选择 `4. 酒馆插件`。下表列出安装菜单的固定编号、上游仓库和安装后的目录名。酒馆网页中的扩展名可能与菜单简称不同，可在对应目录的 `manifest.json` 中查看 `display_name`。
 
-## 书写与展示规范
-
-| 项目 | 统一规则 |
-|:---|:---|
-| 板块顺序 | 仓库地址、插件简介、核心亮点、使用须知、安全提示、参考文档、交流反馈、插件名称、开发作者、版权页脚、许可说明 |
-| 可选板块 | 安全提示、参考文档、交流反馈、预设作者及许可说明按资料实际情况显示；版权页脚在全部七个插件中显示 |
-| 标题 | 酒馆助手主标题为绿色，记忆表格为蓝色，自定义模型为紫色，其余插件为青色；仓库地址、须知、安全提示为黄色，简介为青色，亮点为普通蓝色 |
-| 正文 | 沿用原有颜色常量及字重：酒馆助手简介为绿色，记忆表格和自定义模型亮点为绿色，其余说明正文为白色；插件名称整行为青色，作者整行为绿色 |
-| 链接 | 与 `cc0e75b` 的仓库链接相同，使用终端默认前景色；每个地址独立一行，不插入额外着色 |
-| 列表 | 安装列表的颜色及名称后的留白直接采用 `cc0e75b`，仅保留当前分类文案；卸载列表为蓝色编号与绿色名称；返回项为黄色 |
-| 符号与换行 | 功能和须知统一使用“·”；段落间空一行；一条描述表达一个要点，过长的解释可缩进续行 |
-| 语言 | 中文描述配合规范技术名称，如 SillyTavern、JavaScript、EJS、API、Google/Gemini、TTS |
-| 作者昵称 | 保留作者自己的大小写；多个同类作者用顿号分隔，插件作者与配套预设作者分开标注 |
-| 版权 | 按用户指定的旧版写法，全部插件统一显示紫色加粗的 `© 2026 {copyright_owner}. All rights reserved.`；英文署名沿用旧版大小写 |
-| 交流反馈 | 记忆表格使用“官方Q群：1030109849” |
-| 内容依据 | 当前功能与兼容要求来自仓库文档、清单和指定参考资料；规划功能不写成已实现功能 |
-
-插件编号、仓库地址、详情文案与配色沿用上述规范。安装和卸载增加范围选择，按以下规则管理公有与私有插件。
+| 安装编号 | 插件与上游仓库 | 目录名 |
+|:---:|:---|:---|
+| 1 | [酒馆助手](https://github.com/N0VI028/JS-Slash-Runner) | `JS-Slash-Runner` |
+| 2 | [记忆表格](https://github.com/muyoou/st-memory-enhancement) | `st-memory-enhancement` |
+| 3 | [自定义模型](https://github.com/LenAnderson/SillyTavern-CustomModels) | `SillyTavern-CustomModels` |
+| 4 | [小白X](https://github.com/RT15548/LittleWhiteBox) | `LittleWhiteBox` |
+| 5 | [柏宝书](https://github.com/baibai-git/ST-BaiBai-Book) | `ST-BaiBai-Book` |
+| 6 | [提示词模板](https://github.com/zonde306/ST-Prompt-Template) | `ST-Prompt-Template` |
+| 7 | [龙血玄黄·数据库](https://github.com/AlbusKen/shujuku) | `shujuku` |
 
 ## 安装与卸载范围
 
-| 范围编号 | 适用用户 | 插件目录 |
-|:---|:---|:---|
-| 1 | 所有用户共用 | `$HOME/SillyTavern/public/scripts/extensions/third-party/` |
-| 2 起 | 所选用户独享，按用户名排序编号 | `$HOME/SillyTavern/data/<用户名>/extensions/` |
+请先停止运行中的酒馆。安装、卸载与酒馆运行及其他维护操作共用运行锁。进入 `1. 安装插件` 或 `2. 卸载插件` 后，输入范围编号并按回车。
 
-安装与卸载均先选择范围，`1` 始终为公有目录。用户列表只读取 `data` 的直接子目录，排除 `_` 或 `.` 开头的目录、普通文件和符号链接；`default-user` 与其他有效用户目录一样参与编号。私有安装仅按需创建已有用户目录下的 `extensions`，不创建用户目录。
+| 范围编号 | 可用范围 | 插件根目录 |
+|:---:|:---|:---|
+| 1 | 公有，所有用户共用 | `$HOME/SillyTavern/public/scripts/extensions/third-party/` |
+| 2 起 | 私有，仅所选用户 | `$HOME/SillyTavern/data/<用户名>/extensions/` |
 
-安装时，在选定范围的插件列表中选择插件并确认。卸载时，仅列出选定范围内已安装的插件，再按插件编号选择并确认；操作不影响公有目录或其他用户目录中的同名插件。每层菜单输入 `0` 返回上一层，可重新选择范围。
+用户列表按目录名排序。菜单只读取 `data` 下一级的用户目录，忽略普通文件、符号链接及名称以 `_` 或 `.` 开头的目录。`default-user` 和其他用户一样参与编号。新增或移除用户后，编号可能变化，请以当前显示的用户名为准。
 
-## 署名、版权页脚与许可
+- **安装**时按上表中的单键编号查看详情，按 `y` 或 `Y` 确认。脚本先将仓库下载到当前范围的临时目录，检查清单与目标路径后再移入正式目录。已有同名目录时保留原文件。私有安装只在已有用户目录中按需创建 `extensions`。
+- **卸载**时按当前范围的目录列表重新编号。请核对范围与插件名，输入卸载编号并按回车，再按 `y` 或 `Y` 确认。卸载会删除所选目录及其中的本地修改，其他范围的同名目录保留。
+- **返回**时选择 `0`。若要切换用户，先从插件列表返回范围选择页。完成操作后重新启动酒馆，刷新网页，在扩展设置中检查启用状态。
 
-版权页脚采用用户指定的展示模板；下表保留上游资料的核对结果。已确认的许可条款另外展示，不用统一页脚替代上游许可证。
+> 公有与私有范围决定插件文件的安装位置。插件可执行的脚本以及绘图、语音、模型等服务仍可能接触聊天内容或凭据。仅启用来源可信的扩展、脚本和模板，使用外部服务前请核对发送内容。
 
-| 插件 | 页面版权署名 |
-|:---|:---|
-| 酒馆助手 | N0VI028 |
-| 记忆表格 | muyoou、lesser |
-| 自定义模型 | LenAnderson |
-| 小白X | biex |
-| 柏宝书 | BaiBai |
-| 提示词模板 | zonde306 |
-| 龙血玄黄·数据库 | Albus |
+## 署名与许可
 
-| 插件 | 作者显示 | 版权与许可依据 |
-|:---|:---|:---|
-| 酒馆助手 | KAKAA、青空莉想做舞台少女的狗 | 文档站署名为 © 2026 N0VI028；仓库采用 PolyForm Noncommercial 1.0.0 |
-| 记忆表格 | 开发作者：木悠；预设作者：LSR | 仓库清单作者为 muyoo；用户提供的 LSR 文档属于配套预设说明，分开标注其角色 |
-| 自定义模型 | LenAnderson | 使用上游项目与清单署名 |
-| 小白X | biex | 上游版权文件为 © 2025 biex；Apache License 2.0，含自定义署名要求 |
-| 柏宝书 | 柏柏 | README 与清单均使用中文署名“柏柏” |
-| 提示词模板 | zonde306 | README 与 LICENSE 声明 GNU AGPL-3.0；不把许可证正文中的自由软件基金会年份当作插件版权年份 |
-| 龙血玄黄·数据库 | Albus | 名称和作者遵循用户明确指定的署名，参考资料也将原作者标为 Albus |
+详情页保留项目原有的作者显示及 `© 2026 {copyright_owner}. All rights reserved.` 页脚。页脚用于展示，具体授权范围、上游版权年份及第三方声明以各插件随附文件为准。
 
-本次核对时，记忆表格、自定义模型、柏宝书和龙血玄黄·数据库的仓库未见项目独立许可证，因此详情页省略许可说明板块，版权页脚仍按上述统一模板显示。
+| 插件 | 详情页署名 | 页脚署名 | 上游许可与说明 |
+|:---|:---|:---|:---|
+| 酒馆助手 | KAKAA、青空莉想做舞台少女的狗 | N0VI028 | [PolyForm Noncommercial 1.0.0](https://github.com/N0VI028/JS-Slash-Runner/blob/main/LICENSE) |
+| 记忆表格 | 木悠，配套预设作者 LSR | muyoou、lesser | [清单](https://github.com/muyoou/st-memory-enhancement/blob/master/manifest.json)中的作者为 `muyoo`，仓库账号为 `muyoou` |
+| 自定义模型 | LenAnderson | LenAnderson | [清单署名](https://github.com/LenAnderson/SillyTavern-CustomModels/blob/master/manifest.json) |
+| 小白X | biex | biex | [Apache License 2.0 及附加署名条款](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/LICENSE.md)，上游版权为 © 2025 biex |
+| 柏宝书 | 柏柏 | BaiBai | [清单署名](https://github.com/baibai-git/ST-BaiBai-Book/blob/main/manifest.json) |
+| 提示词模板 | zonde306 | zonde306 | [GNU AGPL-3.0](https://github.com/zonde306/ST-Prompt-Template/blob/main/LICENSE) |
+| 龙血玄黄·数据库 | Albus | Albus | 沿用原作者署名。[上游清单](https://github.com/AlbusKen/shujuku/blob/main/manifest.json)的 `author` 字段为 `Cline (AI Assisted)` |
 
-## 各插件的资料来源
+记忆表格、自定义模型、柏宝书和龙血玄黄·数据库的现有资料未确认独立许可证。涉及再分发或修改时，请先核对上游授权。
+
+## 使用须知与资料来源
 
 ### 酒馆助手
 
-- [仓库 README](https://github.com/N0VI028/JS-Slash-Runner/blob/main/README.md)
-- [用户指定的介绍与安全说明](https://n0vi028.github.io/JS-Slash-Runner-Doc/guide/%E5%85%B3%E4%BA%8E%E9%85%92%E9%A6%86%E5%8A%A9%E6%89%8B/%E4%BB%8B%E7%BB%8D.html)
-- [最低酒馆版本声明](https://github.com/N0VI028/JS-Slash-Runner/blob/main/manifest.json)
-- [许可证](https://github.com/N0VI028/JS-Slash-Runner/blob/main/LICENSE)
-
-界面渲染、脚本、变量、世界书与事件等能力按文档归纳。iframe 作为实现方式，不描述为对敏感数据访问的完整安全隔离。
+[插件清单](https://github.com/N0VI028/JS-Slash-Runner/blob/main/manifest.json)要求 SillyTavern **1.13.0 或更新版本**，作者字段为 `KAKAA`。插件可渲染交互界面、执行 JavaScript，操作变量、世界书与消息。即使使用 iframe，脚本仍可能读取 API 密钥、聊天记录和设置。导入前请查阅[上游安全提示](https://github.com/N0VI028/JS-Slash-Runner/blob/main/README.md)和[酒馆助手文档](https://n0vi028.github.io/JS-Slash-Runner-Doc/)。
 
 ### 记忆表格
 
-- [仓库 README](https://github.com/muyoou/st-memory-enhancement/blob/master/README.md)
-- [使用教程](https://muyoo.com.cn/memory/doc/start)与[问题自查](https://muyoo.com.cn/memory/doc/installFaq)由仓库 README 提供；本次抓取教程站失败，具体功能以可读取的 README 和用户资料为依据
-- 用户提供的《记忆表格插件.txt》，内容为 LSR 配套预设的使用与排错说明
-- 资料中引用的 [Extension-MessageLimit](https://github.com/SillyTavern/Extension-MessageLimit)
+酒馆中显示为「记忆增强表格」，仅适用于**聊天补全模式**。可编辑人物、事件和物品表格，保存模板，配置提示词注入及数据展示。替换模板前先备份数据。安装与排错见[上游说明](https://github.com/muyoou/st-memory-enhancement/blob/master/README.md)和[使用教程](https://github.com/muyoou/st-memory-enhancement/wiki)，插件官方Q群为 `1030109849`。
 
-仅聊天补全模式的限制来自 README。LSR 方案中的提示词模板、世界书、正则、限制发送两条消息及标签配置属于配套方案，不列为插件通用依赖。节点编辑器及 README 标注为“未来”的主副 API 分步操作，不列入已实现的核心亮点。
+使用 LSR 配套预设时，请按预设说明配置提示词模板、世界书、正则及消息条数限制。包括 [Extension-MessageLimit](https://github.com/SillyTavern/Extension-MessageLimit) 在内的配套工具仅按方案需要安装。
 
 ### 自定义模型
 
-- [用户指定的仓库 README](https://github.com/LenAnderson/SillyTavern-CustomModels/blob/master/README.md)
-
-功能限定为给 OpenAI、Claude 和 Google/Gemini 连接添加模型名称，不扩写为提供新模型、新接口或额外权限。
+[上游说明](https://github.com/LenAnderson/SillyTavern-CustomModels/blob/master/README.md)列出 OpenAI、Claude 和 Google/Gemini 三类连接。先配置可用接口，再在扩展设置中填写服务商支持的模型名。模型访问权限和实际可用性由接口服务决定。
 
 ### 小白X
 
-- [仓库 README](https://github.com/RT15548/LittleWhiteBox/blob/main/README.md)
-- [用户指定的文档站](https://docs.littlewhitebox.qzz.io/)
-- [代码块渲染说明](https://docs.littlewhitebox.qzz.io/%E6%B8%B2%E6%9F%93%E4%BA%A4%E4%BA%92/%E4%BB%A3%E7%A0%81%E5%9D%97%E6%B8%B2%E6%9F%93)
-- [LICENSE.md](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/LICENSE.md)、[COPYRIGHT](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/COPYRIGHT)、[NOTICE](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/NOTICE)
+[安装说明](https://github.com/RT15548/LittleWhiteBox/blob/main/README.md)要求 SillyTavern **1.14 或更新版本**。可按需启用剧情记忆与规划、角色卡图库、变量与任务、绘图、语音和小白 OS。配置说明见「扩展设置 → 小白X → 功能文档」或[上游用户文档](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/user/index.md)。
 
-文档站补充了代码渲染、变量、消息检查、循环任务及外部服务配置；许可展示保留自定义署名条款，未简写成无附加条件的标准 Apache-2.0。
+上游给出的署名格式为 `Based on LittleWhiteBox by biex`。修改、再分发和第三方资源的声明见 [COPYRIGHT](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/COPYRIGHT) 和 [NOTICE](https://github.com/RT15548/LittleWhiteBox/blob/main/docs/NOTICE)。
 
 ### 柏宝书
 
-- [仓库 README](https://github.com/baibai-git/ST-BaiBai-Book/blob/main/README.md)
-- [最低酒馆版本声明](https://github.com/baibai-git/ST-BaiBai-Book/blob/main/manifest.json)
-- 用户提供的《柏宝书插件.txt》
-
-摘要可跟随主 API，副 API 与向量记忆均非必需。删除聊天会影响随聊天保存的记忆，使用须知保留备份提醒；不使用“永不失忆”等效果保证。
+[插件清单](https://github.com/baibai-git/ST-BaiBai-Book/blob/main/manifest.json)要求 SillyTavern **1.12.13 或更新版本**。在设置中打开「柏宝书 · 记忆引擎」后，可自动生成摘要、分层总结，管理人物、物品和时间线。摘要可跟随主 API，副 API 和向量记忆均为可选功能。记忆随聊天保存，删除聊天前请先备份。迁移与配置见[上游说明](https://github.com/baibai-git/ST-BaiBai-Book/blob/main/README.md)。
 
 ### 提示词模板
 
-- [仓库 README](https://github.com/zonde306/ST-Prompt-Template/blob/main/README.md)
-- [用户指定的中文功能文档](https://github.com/zonde306/ST-Prompt-Template/blob/main/docs/features_cn.md)
-- [许可证](https://github.com/zonde306/ST-Prompt-Template/blob/main/LICENSE)
-
-说明覆盖提示词生成前处理、回复渲染后处理、变量作用域与内容注入。两阶段都可能执行模板语句，因此安全提示同时提及导入模板和 AI 输出中的可执行内容。
+在扩展设置中启用 Prompt Template 后，可使用 EJS 动态处理提示词、角色卡、世界书和消息。模板能在发送提示词前及收到模型回复后执行 JavaScript。导入模板时请检查代码，也要留意模型输出中的可执行语句。详见[中文说明](https://github.com/zonde306/ST-Prompt-Template/blob/main/README_CN.md)、[功能文档](https://github.com/zonde306/ST-Prompt-Template/blob/main/docs/features_cn.md)和[接口参考](https://github.com/zonde306/ST-Prompt-Template/blob/main/docs/reference_cn.md)。
 
 ### 龙血玄黄·数据库
 
-- [项目仓库](https://github.com/AlbusKen/shujuku)
-- [插件清单](https://github.com/AlbusKen/shujuku/blob/main/manifest.json)与[插件入口](https://github.com/AlbusKen/shujuku/blob/main/src/entry-extension.ts)
-- [向量索引配置界面说明](https://github.com/AlbusKen/shujuku/blob/main/src/presentation-v2/copy/vector-index-copy.ts)
-- 用户提供的《龙血玄黄·数据库插件.txt》
+菜单安装插件版，用于管理剧情表格与纪要、同步世界书并按需检索记忆。请勿与同一功能的用户脚本同时运行。[插件入口](https://github.com/AlbusKen/shujuku/blob/main/src/entry-extension.ts)说明，酒馆助手为可选依赖。缺少酒馆助手时，聊天和世界书等功能可使用酒馆原生接口。「使用酒馆预设 API 生成」需要酒馆助手，也可改用自定义 API。迁移前请备份聊天和世界书。
 
-仓库当前未提供 README，采用用户资料与实际插件入口交叉核对。当前菜单安装插件版；参考资料中的“导入脚本和正则到酒馆助手”属于脚本版步骤。酒馆助手为插件模式的可选依赖，酒馆预设 API 生成功能另有依赖要求。未采用“召回精度提升 192%”等缺少测试口径的量化宣传。
+## 终端展示规范
+
+- **安装列表**保留七个插件各自的名称和分类颜色。窄屏时将分类移到下一行，宽屏时按显示列对齐。卸载列表使用蓝色编号和绿色名称，返回项为黄色。
+- **详情页**依次展示仓库地址、插件简介、核心亮点、使用须知、安全提示、参考文档、交流反馈、插件名称、开发作者、预设作者、版权和许可。安全提示、文档、反馈、预设作者与许可按实际资料显示。
+- **主标题**中酒馆助手为绿色、记忆表格为蓝色、自定义模型为紫色，其余为青色。简介标题为青色，亮点标题为蓝色。仓库地址、使用须知、安全提示、参考文档和交流反馈标题为黄色。
+- **正文**中酒馆助手的简介为绿色，记忆表格和自定义模型的亮点为绿色，其余说明正文为白色。链接使用终端默认前景色。插件名称为青色，作者为绿色，版权与许可为紫色加粗。
+- **维护说明**中保留作者昵称的原始大小写，分开标注插件作者与预设作者。功能和须知用「·」分项，规划中的功能不列为现有能力。更新安装列表时，同步核对详情、卸载名称、[插件测试](../tests/test_plugins.py)和 [README](../README.md)。

@@ -1,4 +1,5 @@
-"""Exercise updates using local Git repositories and the offline safety harness."""
+"""Exercise updates and tag selection against local repositories only."""
+import json
 import os
 import subprocess
 import unittest
@@ -7,6 +8,11 @@ import test_safety
 
 
 class UpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.node_version = subprocess.check_output(
+            [test_safety.NODE, "-p", "process.versions.node"], text=True).strip()
+
     def setUp(self):
         self.harness = test_safety.SafetyTests()
         self.harness.setUp()
@@ -16,6 +22,8 @@ class UpdateTests(unittest.TestCase):
         self.start = self.tavern / "start.sh"
         self.launcher = '#!/bin/bash\nnode "server.js" "$@"\n'
         self.git("init", "--initial-branch=release")
+        test_safety.put(self.tavern / "package.json", json.dumps({
+            "name": "sillytavern", "engines": {"node": self.node_version}}))
         test_safety.put(self.start, self.launcher)
         test_safety.put(self.tavern / ".gitignore", "data/\npublic/\n")
         self.git("add", ".gitignore", "server.js", "package.json", "start.sh")
@@ -105,6 +113,97 @@ class UpdateTests(unittest.TestCase):
         self.git("fetch", "origin")
         self.git("branch", "-m", "other", remote=True)
         self.assert_stopped(self.base)
+
+    def test_fetch_failure_keeps_legacy_memory_option_untouched(self):
+        legacy = self.launcher.replace("node ", "node --max-old-space-size=3072 ")
+        test_safety.put(self.start, legacy)
+        result = self.update("github_request() { return 1; }")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("无法获取远程", result.stdout)
+        self.assertEqual(self.start.read_text(), legacy)
+        self.assertFalse((self.harness.home / ".st-memory-limit").exists())
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+
+    def test_new_local_edits_while_fetching_stop_update(self):
+        result = self.update(r'''
+github_request() {
+    "$@" || return 1
+    printf '# concurrent edit\n' >> start.sh
+}
+''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.start.read_text(), self.launcher + "# concurrent edit\n")
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertFalse((self.harness.home / "calls").exists())
+
+    def test_pending_git_operation_stops_before_fetch(self):
+        marker = self.tavern / ".git" / "MERGE_HEAD"
+        test_safety.put(marker, self.base + "\n")
+        self.assert_stopped(self.base)
+        self.assertEqual(marker.read_text(), self.base + "\n")
+        self.assertFalse((self.tavern / ".git" / "FETCH_HEAD").exists())
+
+    def test_incompatible_remote_engine_preserves_checkout_and_modules(self):
+        module = self.tavern / "node_modules/working/index.js"
+        test_safety.put(module, "keep")
+        test_safety.put(self.origin / "package.json", json.dumps({
+            "name": "sillytavern", "engines": {"node": ">=999"}}))
+        self.git("commit", "-am", "unsupported engine", remote=True)
+        result = self.update()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("不满足目标版本要求 >=999", result.stderr)
+        self.assertNotIn("更新完成", result.stdout)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertEqual(module.read_text(), "keep")
+        self.assertFalse((self.harness.home / "calls").exists())
+        self.assertFalse(list(self.harness.home.glob(".st_version_package.*")))
+
+    def test_linked_remote_server_cannot_replace_local_entry_point(self):
+        remote = self.origin / "server.js"
+        remote.unlink()
+        remote.symlink_to("../outside.js")
+        self.git("commit", "-am", "invalid entry", remote=True)
+        self.assert_stopped(self.base)
+        self.assertFalse((self.tavern / "server.js").is_symlink())
+        self.assertEqual((self.tavern / "server.js").read_text(), "// original server\n")
+
+    def test_detached_unreferenced_commit_must_be_saved_before_switch(self):
+        self.git("switch", "--detach", "v-old")
+        test_safety.put(self.tavern / "server.js", "// personal changes\n")
+        self.git("commit", "-am", "detached changes")
+        orphan = self.git("rev-parse", "HEAD")
+        result = self.harness.run_bash("switch_tavern_version", "1\ny")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("先创建分支", result.stdout)
+        self.assertEqual(self.git("rev-parse", "HEAD"), orphan)
+        self.assertFalse((self.harness.home / "calls").exists())
+        self.assert_stopped(orphan)
+
+    def test_cancelling_tag_selection_never_migrates_or_installs(self):
+        legacy = self.launcher.replace("node ", "node --max-old-space-size=2048 ")
+        test_safety.put(self.start, legacy)
+        for stdin in ("0\n", "1\nn", "9" * 100 + "\n", "1\n"):
+            with self.subTest(stdin=stdin):
+                result = self.harness.run_bash("switch_tavern_version", stdin)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("v-old", result.stdout)
+                self.assertEqual(self.start.read_text(), legacy)
+                self.assertEqual(self.git("symbolic-ref", "HEAD"), "refs/heads/release")
+                self.assertFalse((self.harness.home / "calls").exists())
+                self.assertFalse((self.harness.home / ".st-memory-limit").exists())
+
+    def test_moved_tag_after_display_cannot_replace_selected_commit(self):
+        result = self.harness.run_bash(r'''
+read_key() {
+    git update-ref refs/tags/v-old refs/remotes/origin/release || return 1
+    printf -v "$1" y
+}
+switch_tavern_version
+''', "1\ny")
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("标签已变化", result.stdout)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
+        self.assertFalse((self.harness.home / "calls").exists())
 
     def test_failed_dependency_repair_returns_failure(self):
         result = self.update("install_st_deps() { return 1; }")

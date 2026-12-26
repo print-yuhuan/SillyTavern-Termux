@@ -260,6 +260,7 @@ get_lan_ipv4
                 self.assertLessEqual(result.stdout.count("无效"), 1, result.stdout[:1000])
 
     def test_config_menu_restores_the_selected_file(self):
+        self.install_yaml_fixture()
         test_safety.put(self.start, "custom\n")
         test_safety.put(self.config, "listen: true\n")
         test_safety.put(self.tavern / "start.sh.bak", "#!/bin/bash\nexit 0\n")
@@ -275,6 +276,7 @@ get_lan_ipv4
         self.assertEqual(self.config.read_text(), "listen: false\n")
 
     def test_copy_failure_and_symlinks_do_not_clobber_config(self):
+        self.install_yaml_fixture()
         original = "listen: true\n"
         backup = self.tavern / "config.yaml.bak"
         test_safety.put(self.config, original)
@@ -299,6 +301,77 @@ get_lan_ipv4
         self.assertEqual(self.start.read_text(), original)
         self.assertFalse(self.setting.exists())
         self.assertNotIn("内存限制已设置", result.stdout)
+
+    def test_missing_login_settings_are_enabled_and_first_backup_is_preserved(self):
+        self.install_yaml_fixture()
+        original = 'listen: false # keep comment\ncustom: 23\n'
+        test_safety.put(self.config, original)
+        for value in ('true', 'false'):
+            result = self.harness.run_bash('set_lan_listen ' + value)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            doc = self.read_config()
+            self.assertIs(doc['listen'], value == 'true')
+            self.assertIs(doc['enableUserAccounts'], True)
+            self.assertIs(doc['enableDiscreetLogin'], True)
+            self.assertIn('# keep comment', self.config.read_text())
+            self.assertEqual(self.config.with_suffix('.yaml.bak').read_text(), original)
+
+    def test_broken_or_ambiguous_configuration_preserves_original_and_backup(self):
+        self.install_yaml_fixture()
+        for original in ('listen: false\nlisten: true\n', 'listen: &old false\ncustom: *old\n',
+                         'enableUserAccounts: "false"\n', 'whitelist: invalid\n'):
+            with self.subTest(original=original):
+                test_safety.put(self.config, original)
+                result = self.harness.run_bash('set_lan_listen true')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.config.read_text(), original)
+                self.assertFalse(self.config.with_suffix('.yaml.bak').exists())
+
+    def test_invalid_backup_is_not_restored(self):
+        self.install_yaml_fixture()
+        for name, bad in [('start.sh', 'if broken\n'), ('config.yaml', 'listen: [\n')]:
+            with self.subTest(name=name):
+                test_safety.put(self.tavern / name, 'original')
+                test_safety.put(self.tavern / (name + '.bak'), bad)
+                result = self.harness.run_bash('restore_config_file ' + name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((self.tavern / name).read_text(), 'original')
+
+    def test_config_operations_reject_symlinked_install_and_setting(self):
+        self.tavern.rename(self.home / 'elsewhere')
+        self.tavern.symlink_to(self.home / 'elsewhere', target_is_directory=True)
+        test_safety.put(self.config, 'listen: false\n')
+        test_safety.put(self.start, 'original\n')
+        test_safety.put(self.tavern / 'start.sh.bak', 'echo changed\n')
+        self.setting.symlink_to(self.start)
+        for operation in ('restore_config_file start.sh', 'set_lan_listen true', 'set_memory_limit 4096',
+                          'apply_memory_limit', 'save_memory_setting 4096'):
+            with self.subTest(operation=operation):
+                self.assertNotEqual(self.harness.run_bash(operation).returncode, 0)
+                self.assertEqual(self.start.read_text(), 'original\n')
+                self.assertTrue(self.setting.is_symlink())
+
+    def test_ip_address_uses_one_snapshot_and_prefers_wifi(self):
+        result = self.harness.run_bash(r"""
+ip() {
+    echo called >> "$TEST_HOME/ip-calls"
+    printf '%s\n' '2: eth0 inet 192.168.0.4/24' '3: tun0 inet 10.0.0.2/8' \
+        '4: wlan0 inet 192.256.1.4/24' '5: wlan1 inet 192.168.1.3/24'
+}
+get_lan_ipv4
+""")
+        self.assertEqual(result.stdout, '192.168.1.3\n')
+        self.assertEqual((self.home / 'ip-calls').read_text(), 'called\n')
+
+    def test_single_key_newlines_and_narrow_screen(self):
+        result = self.harness.run_bash('', source='COLUMNS=24\n' + test_safety.MENU,
+                                       stdin='3\n1\n0\n0\n0\n')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('无效选项', result.stdout)
+        self.assertIn('开启网络监听', result.stdout)
+        plain = re.sub(r'\x1b\[[0-9;]*m', '', result.stdout)
+        self.assertNotIn('=' * 25, plain)
+        self.assertIn('SillyTavern Termux 菜单', plain)
 
     def test_main_menu_returns_when_input_reaches_eof(self):
         result = self.harness.run_bash("", source="clear() { :; }\n" + test_safety.MENU,

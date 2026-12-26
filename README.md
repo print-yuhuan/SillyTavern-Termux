@@ -7,11 +7,11 @@
 [![GitHub Stars](https://img.shields.io/github/stars/print-yuhuan/SillyTavern-Termux.svg?style=for-the-badge&logo=github)](https://github.com/print-yuhuan/SillyTavern-Termux)
 [![License](https://img.shields.io/badge/License-Custom%20NC-blue.svg?style=for-the-badge)](https://github.com/print-yuhuan/SillyTavern-Termux/blob/main/LICENSE)
 [![Version](https://img.shields.io/badge/Version-2026.12.25-brightgreen.svg?style=for-the-badge)](https://github.com/print-yuhuan/SillyTavern-Termux/blob/main/Menu.sh)
-[![Platform](https://img.shields.io/badge/Platform-Termux%20(Android)-orange.svg?style=for-the-badge&logo=android)](https://termux.dev/cn/index.html)
+[![Platform](https://img.shields.io/badge/Platform-Termux%20(Android)-orange.svg?style=for-the-badge&logo=android)](https://termux.dev/)
 [![QQ一群](https://img.shields.io/badge/QQ一群-807134015-blue?style=for-the-badge&logo=tencentqq)](https://qm.qq.com/q/Z1kk7tCrcG)
 [![QQ二群](https://img.shields.io/badge/QQ二群-1039656113-blue?style=for-the-badge&logo=tencentqq)](https://qm.qq.com/q/jgakXZz3Xi)
 
-[项目简介](#-项目简介) • [最近更新](#-最近更新) • [核心特性](#-核心特性) • [快速上手](#-快速上手) • [功能详解](#-功能详解) • [注意事项](#-注意事项) • [常见问题](#-常见问题) • [社区与支持](#-社区与支持)
+[项目简介](#-项目简介) • [快速上手](#-快速上手) • [菜单功能](#-菜单功能) • [备份与恢复](#-备份与恢复) • [常见问题](#-常见问题) • [最近更新](#-最近更新) • [社区与支持](#-社区与支持) • [回归测试](#-回归测试)
 
 </div>
 
@@ -19,18 +19,231 @@
 
 ## 📖 项目简介
 
-**SillyTavern-Termux** 是专为安卓设备打造的 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 一站式部署与管理解决方案。
+**SillyTavern-Termux** 用两个独立的 Bash 脚本，在 Android 的 Termux 中安装和管理 [SillyTavern](https://github.com/SillyTavern/SillyTavern)。酒馆服务运行在手机上，浏览器提供聊天、角色卡、世界书和扩展界面。连接模型所需的服务地址、权限和密钥由你自行配置。
 
-基于原生 Termux 环境，只需一条命令即可完成自动化安装、配置与管理，并配备完善的中文交互菜单，让您在手机上也能享受完整而强大的 SillyTavern 体验。
+- [Install.sh](./Install.sh) 准备 Termux 软件包、终端字体和酒馆本体，安装 npm 依赖并配置菜单自启动。
+- [Menu.sh](./Menu.sh) 提供七个中文菜单，支持启动、更新、配置、插件管理、备份恢复、版本切换和脚本管理。
+- [.env](./.env) 是公开的版本与资源清单。脚本只读取约定的字段，不执行清单内容，也不写入或删除用户的 `$HOME/.env`。
 
-### 什么是 SillyTavern？
+当前脚本版本为 **2026.12.25**。`INSTALL_VERSION`、`MENU_VERSION`、`MIN_MENU_VERSION` 均为 `2026122501`，菜单更新日期 `UPDATE_DATE` 为 `2026-12-25`。酒馆本体、插件和 Discord 安装包各自独立更新。
 
-[SillyTavern](https://github.com/SillyTavern/SillyTavern) 是一个强大的 LLM（大型语言模型）前端界面，为高级用户提供丰富的功能：
+> **已有用户请注意**　本次整理沿用原版本号。常规更新只下载版本更高的脚本，重新安装也会复用兼容的菜单。已有同版本的用户可能无法自动获取本次修改。需要手动替换时请先阅读[脚本更新与卸载](#-脚本更新与卸载)。
 
-- 支持多种 AI 模型接口（OpenAI、Claude、Gemini、AI Horde 等）
-- 完善的角色卡和聊天管理系统
-- 强大的扩展插件生态
-- 高度可定制的界面和功能
+## 🚀 快速上手
+
+### 1. 安装 Termux
+
+建议在 Android 7.0 或更高版本上使用官方 GitHub 或 F-Droid 发行版。请按设备架构和系统版本选择安装包，已有 Termux 时优先沿用原下载渠道。安装前可查阅 [Termux 安装说明](https://github.com/termux/termux-app#installation)。
+
+| 下载渠道 | 获取方式 |
+|:---|:---|
+| [GitHub Releases](https://github.com/termux/termux-app/releases) | 在发布页的 Assets 中选择适用于设备的 APK，不确定架构时可选 `universal` 包 |
+| [F-Droid](https://f-droid.org/packages/com.termux/) | 通过 F-Droid 客户端或应用详情页安装 |
+
+首次打开 Termux，等待初始化完成。请使用普通 Termux 会话，安装器检查 `$PREFIX` 是否为 `/data/data/com.termux/files/usr`，并要求主目录可写。
+
+- **网络**需要访问 Termux 软件源、GitHub、`raw.githubusercontent.com` 和 npm 软件源。
+- **空间**要容纳 Git 历史、程序文件、依赖、缓存及后续用户数据。可运行 `df -h "$HOME"` 查看可用空间。安装大小和耗时随版本、设备和网络变化。
+- **Node.js** 优先安装长期支持版。以目标版本 `package.json` 的 `engines.node` 为准，例如 SillyTavern 1.20.1 要求 Node.js 20 或更高版本。
+- **共享存储**用于导出、导入和下载 Discord。拒绝授权后仍可继续安装，使用这些功能前请在 Android 设置中为 Termux 授权。
+
+### 2. 复制一条命令安装
+
+如果已有酒馆，请先停止服务并备份。若 `~/Menu.sh` 是自己的同名脚本，请先移到其他位置。确认信任[安装脚本源码](./Install.sh)后，将下面整段复制到 Termux 执行。
+
+```bash
+(
+  file=$(mktemp "$HOME/.st-install.XXXXXX") || exit 1
+  trap 'rm -f -- "$file"' EXIT
+  curl -q -fsSL --proto '=https' --proto-redir '=https' \
+    --connect-timeout 10 --max-time 120 --max-filesize 2097152 \
+    --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 10 \
+    -o "$file" 'https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/Install.sh' || exit 1
+  if ! bash -n "$file" || [ "$(grep '^INSTALL_VERSION=' "$file")" != 'INSTALL_VERSION=2026122501' ]; then
+    echo '安装脚本校验失败，请核对仓库中的安装说明。' >&2
+    exit 1
+  fi
+  sleep 10 && bash "$file"
+)
+```
+
+命令在临时文件中校验语法和版本，不覆盖 `~/Install.sh`。请使用当前仓库中的完整命令，版本不匹配时先检查来源。连续访问 GitHub 时会有至少 10 秒的等待。遇到限流请停止重复操作，按服务端提示稍后再试。
+
+<details>
+<summary><b>安装的八个步骤，以及重装时会保留的内容</b></summary>
+
+1. 检查 Termux 环境、运行状态和共享存储。已有内容的 `~/storage` 会保留。
+2. 保留现有镜像配置，按需选择官方镜像，执行 `pkg update` 和 `pkg upgrade`。这一步会升级 Termux 软件包。
+3. 补齐 Git、curl、zip、unzip、`flock`（util-linux）、Node.js 和 npm。
+4. 保留可用的 `~/.termux/font.ttf`。需要时下载并校验 Maple Mono NF CN。字体下载失败时仍可继续安装。
+5. 将官方 `release` 分支克隆到临时目录，检查后移入 `~/SillyTavern`。重装会复用有效的 Git 安装。已有目录无法确认时保留原文件并停止。
+6. 安装 `~/Menu.sh`，复用语法有效且达到最低版本要求的菜单。替换旧文件时先保存副本。
+7. 按顺序检查 `~/.bashrc`、`~/.bash_profile`、`~/.profile`，避免重复写入。需要新增时选用第一个已有文件，均不存在时使用 `~/.bashrc`。
+8. 按目标 Node.js 要求安装生产依赖，最多尝试三次，保留 npm 缓存。依赖安装成功后再写入新增的菜单自启动项。
+
+</details>
+
+### 3. 启动、访问与停止
+
+1. 安装完成后按任意键进入菜单，再按 `1` 启动酒馆。打开新的 Termux Bash 会话时会尝试自动进入**菜单**，酒馆服务仍需手动启动。
+2. 等待终端显示服务地址，在本机浏览器打开该地址。默认可试 [http://127.0.0.1:8000/](http://127.0.0.1:8000/)。在酒馆的「API 连接」中配置服务商、模型和密钥。
+3. 要停止服务，返回启动它的 Termux 会话按 `Ctrl+C`。按提示回到菜单后可再次启动，主菜单按 `0` 退出脚本。
+
+如未自动进入菜单，可随时手动打开。
+
+```bash
+bash "$HOME/Menu.sh"
+```
+
+## 📋 菜单功能
+
+主菜单和多数子菜单按一次数字键即可选择。出现「回车」提示或输入内存值时，请输入完整数字再按回车。确认操作按 `y` 或 `Y`，取消按 `n`。菜单中的 `0` 用于返回上一级或退出。屏幕较窄时插件分类会换行，软键盘遮挡内容时可收起键盘或上滑查看。
+
+| 主菜单 | 操作 |
+|:---|:---|
+| `1. 启动酒馆` | 在当前会话启动服务，检查本体、启动脚本、依赖路径和运行锁 |
+| `2. 更新酒馆` | 获取 `origin/release`，检查本地修改并安全快进，安装对应依赖 |
+| `3. 酒馆配置` | 设置局域网监听和内存上限，从备份恢复启动文件或配置文件 |
+| `4. 酒馆插件` | 查看插件详情，按公有或指定用户范围安装、卸载 |
+| `5. 系统维护` | 查看和修复依赖，导出或导入数据、本体，切换酒馆版本 |
+| `6. 脚本管理` | 检查安装脚本和菜单更新，查看更新日志，卸载酒馆 |
+| `7. 关于脚本` | 查看作者信息、加群、邮件反馈，获取 Discord 和社群链接 |
+
+> **先停服再维护。** 安装、更新、修改配置、插件安装卸载、备份恢复和版本切换等操作共用运行锁。脚本优先使用 `bash start.sh`，缺少启动文件时使用 `npm start`。唤醒锁不可用时请保持 Termux 在前台。Android 的后台限制仍可能中止服务。
+
+### 🔧 局域网与配置
+
+进入 `3. 酒馆配置` → `1. 局域网配置项`。
+
+1. **先保护账户。** 仅在可信 Wi-Fi 或个人热点使用。先从本机为所有账户设置密码。若需先开启账户功能，请先断开外部网络，在本机完成密码设置后再接入局域网。
+2. 停止酒馆，选择 `1. 开启网络监听` 并确认。脚本将 `listen`、`enableUserAccounts` 和 `enableDiscreetLogin` 设为 `true`，把现有白名单中的 `127.0.0.1` 改为 `0.0.0.0/0`。**该规则允许所有 IPv4 来源，范围可超出本地子网。** 请勿将端口暴露到公网。
+3. 选择 `3. 获取内网地址`，重新启动酒馆，在同一网络的另一台设备上访问，例如 `http://192.168.1.100:8000/`。协议和端口以实际配置为准。无法连接时查看 `4. 内网连接帮助`。
+4. 不再需要外部访问时，停止酒馆并选择 `2. 关闭网络监听`，重新启动。此操作只关闭 `listen`，保留账户认证和现有白名单。需要恢复先前白名单时请核对配置备份。
+
+脚本用酒馆安装的 `yaml` 模块解析并验证 `~/SillyTavern/config.yaml`，首次修改监听且没有备份时保存 `config.yaml.bak`。配置顶层必须是映射，布尔开关请使用 `true` 或 `false`，避免对待修改的字段使用 YAML 锚点。
+
+| `3. 酒馆配置` 的其他选项 | 说明 |
+|:---|:---|
+| `2. 修改内存限制` | 输入 1024–8192 MB 的整数，写入 `~/.st-memory-limit`。下次启动通过 `NODE_OPTIONS` 设置 V8 老生代堆上限，进程总内存可能更高。旧版写入 `start.sh` 的标准参数会自动迁移 |
+| `3. 恢复启动文件` | 使用酒馆目录中已有的 `start.sh.bak`，通过 Bash 语法检查后替换 `start.sh` |
+| `4. 恢复配置文件` | 使用已有的 `config.yaml.bak`，通过 YAML 校验后替换整个配置文件。恢复前另存需要保留的新设置 |
+
+### 🧩 公有与私有插件
+
+停止酒馆，进入 `4. 酒馆插件` → `1. 安装插件` 或 `2. 卸载插件`。先输入范围编号并按回车。
+
+| 范围 | 插件根目录 |
+|:---|:---|
+| `1` 公有，所有用户共用 | `~/SillyTavern/public/scripts/extensions/third-party/` |
+| `2` 起为私有，仅所选用户 | `~/SillyTavern/data/<用户名>/extensions/` |
+
+私有列表按现有用户目录名排序，包含 `default-user`，忽略以 `.` 或 `_` 开头的目录、普通文件和符号链接。编号可能随用户增减变化，操作前请核对用户名。没有用户目录时仍可选公有范围。
+
+| 安装编号与插件 | 菜单署名 | 功能与要求 |
+|:---|:---|:---|
+| 1. [酒馆助手](https://github.com/N0VI028/JS-Slash-Runner) | KAKAA、青空莉想做舞台少女的狗 | 交互渲染、脚本、变量与世界书，需要 SillyTavern 1.13.0+ |
+| 2. [记忆表格](https://github.com/muyoou/st-memory-enhancement) | 木悠，配套预设作者 LSR | 聊天补全模式下编辑记忆表格、导入模板并配置注入，见[上游教程](https://github.com/muyoou/st-memory-enhancement/wiki) |
+| 3. [自定义模型](https://github.com/LenAnderson/SillyTavern-CustomModels) | LenAnderson | 补充 OpenAI、Claude 和 Google/Gemini 连接的模型名，需有对应服务权限 |
+| 4. [小白X](https://github.com/RT15548/LittleWhiteBox) | biex | 剧情记忆、变量、绘图、语音与小白 OS，需要 SillyTavern 1.14+ |
+| 5. [柏宝书](https://github.com/baibai-git/ST-BaiBai-Book) | 柏柏 | 自动摘要、分层总结和时间线，需要 SillyTavern 1.12.13+，请启用记忆引擎 |
+| 6. [提示词模板](https://github.com/zonde306/ST-Prompt-Template) | zonde306 | 使用 EJS 处理提示词、变量及消息，模板可执行 JavaScript |
+| 7. [龙血玄黄·数据库](https://github.com/AlbusKen/shujuku) | Albus | 剧情表格、纪要及世界书同步。使用酒馆预设 API 生成时需要酒馆助手，请勿与同功能脚本版同时运行 |
+
+- **安装**时按上表编号查看详情并确认。脚本先克隆到所选范围的临时目录，检查插件清单文件和目标路径。已有同名目录时保留原文件。
+- **卸载**时使用当前范围内重新排列的编号，输入后按回车并确认。所选目录及其本地修改将被删除，其他范围的同名副本保留。
+- **使用**时重新启动酒馆并刷新网页，在扩展设置里检查启用状态。只加载可信脚本或模板，使用绘图、语音等外部服务前请核对发送内容。完整来源、作者与许可见[插件说明](./docs/plugin-content.md)。
+
+### 💾 备份与恢复
+
+进入 `5. 系统维护`。所有备份都保存在手机共享存储 `/storage/emulated/0/SillyTavern/`。导出时按需创建目录，导入时按文件名区分类型。
+
+| 导出 / 导入编号 | ZIP 文件名 | 范围 |
+|:---|:---|:---|
+| `3` / `5` 酒馆数据 | `SillyTavern-Data_YYYYMMDD_HHMMSS.zip` | 包含实际存在的 `data/` 和 `public/`，可含聊天、角色卡、用户设置及公有和私有插件。根目录的 `config.yaml` 不在其中 |
+| `4` / `6` 酒馆本体 | `SillyTavern_YYYYMMDD_HHMMSS.zip` | 整个 `~/SillyTavern/`，包括现有数据、配置、Git 历史和本地修改，排除顶层 `node_modules/` 中的依赖。如需保留主目录里的菜单和内存设置，请自行另存 |
+
+> **ZIP 未加密，可能包含聊天、凭据和密钥。** 请妥善保管，不要将备份上传到公开反馈渠道。本体备份还包含可执行脚本，只恢复可信来源的文件。
+
+1. **导出。** 先停止服务，再选择备份类型。Termux 主目录和共享存储各需容纳一份压缩包。脚本先打包并校验，再复制到共享存储、比对内容并改名。同名备份不会被覆盖。写入失败时请查看终端显示的私有副本位置。
+2. **选择备份。** 建议先导出现状。把待恢复的 ZIP 放入上面的目录，进入对应导入项，在按修改时间排列的列表中输入序号并回车。导入数据需要已有酒馆目录。
+3. **核对覆盖范围。** 数据导入会整体替换包内列出的目录，其他目录保留。本体导入会整体替换酒馆目录。若现有酒馆有 `data/` 而本体备份缺少它，脚本会再次询问，继续将移除现有用户数据。
+4. **等待校验和替换。** 除现有文件外，Termux 主目录还需容纳一份 ZIP 和全部解压内容。脚本先复制到私有目录，检查路径、空间和压缩包完整性，再临时解压。本体还会检查项目文件和 Node.js 要求。异常路径、符号链接、特殊文件、重复条目或加密备份可能导致中止。
+5. **检查结果。** 替换失败时脚本尝试整组回滚。若提示回滚未完成，请保留终端列出的 `.st_rollback.*` 和 `.st_restore.*` 副本，先核对内容。恢复本体后建议联网执行 `5 → 2` 修复依赖，再启动并检查聊天、配置和插件。
+
+### 🔄 更新酒馆与切换版本
+
+操作前请备份数据和代码修改。不同版本的插件、配置和用户数据格式可能不兼容。
+
+- **更新本体**选择主菜单 `2. 更新酒馆`。脚本获取 `origin/release`，检查当前分支、本地提交和修改。已有 `release` 只做安全快进。处在旧标签时可以用此入口回到 `release`。
+- **切换版本**选择 `5. 系统维护` → `7. 酒馆版本切换`。按 `1` 查看标签，按 `2` 选择版本，按 `3` 查看帮助。输入当前列表中的序号，回车后再确认。标签拉取失败时会注明列表来自本地。切换标签后处于分离 HEAD 状态，若需保留本地提交，请先用分支保存。
+- **依赖恢复**在 `5. 系统维护` 中按 `1` 查看依赖版本，按 `2` 更新 Termux 软件包、补齐工具并安装酒馆依赖。更新或切换代码后若 npm 安装失败，代码可能已变化，修复成功后再启动。
+
+### 📦 脚本更新与卸载
+
+| `6. 脚本管理` | 行为 |
+|:---|:---|
+| `1. 菜单脚本更新` | 从远程 `.env` 读取版本，分别比较 `~/Install.sh` 和 `~/Menu.sh`。缺少安装脚本时可补装。先校验全部待更新脚本的语法和版本，再替换文件。失败时尝试回滚，菜单更新成功后自动重启 |
+| `2. 查看更新日志` | 查看当前菜单内置的历史更新记录 |
+| `3. 一键卸载酒馆` | 确认后删除通过检查的 `~/SillyTavern` 及其数据、配置和插件，清理能识别的项目脚本、内存设置和菜单自启动项 |
+
+**需要同版本修改时**，先停止酒馆并退出菜单，核对[仓库中的 Menu.sh](./Menu.sh) 与本地内容。确认 `~/Menu.sh` 属于本项目后，可将它移到其他位置保留，再执行上方安装命令。安装器会补齐缺少的菜单。验证新菜单后再迁移个人改动。临时安装命令不会改写已有的 `~/Install.sh`。若「菜单脚本更新」无法读取本地版本，请先核实同名文件的来源。
+
+**卸载不可撤销。** 请先导出备份并确认文件可用。卸载保留 Termux、已安装的软件包、字体、个人 `~/.env`、无关启动配置及共享存储中的导出备份。无法确认酒馆目录归属时会停止卸载，无法识别的同名脚本会保留。
+
+### ℹ️ 关于脚本与资源
+
+`7. 关于脚本` 中的 `1` 至 `3` 分别显示作者信息、加群入口和邮件反馈。选择 `4. 资源获取` 后可使用以下功能。
+
+- `1. 应用安装` → `1. 安装 Discord` 获取 [Discord 348.10 - Stable](https://github.com/print-yuhuan/SillyTavern-Termux/releases/tag/Discord_348.10-Stable)（arm64-v8a，Android 7.0+）。菜单校验 SHA-256 摘要和 APK 结构后，尝试打开系统安装器。已通过校验的同名文件会直接复用，其他同名文件需先自行移动。若未弹出安装界面，可在文件管理器中打开已校验的 `/storage/emulated/0/Download/Discord.apk` 并按系统提示确认。
+- `2. 酒馆社群` 提供酒馆、类脑、旅程和棱镜四个频道。输入编号并回车。若系统没有可用的浏览器或邮件应用，请手动复制显示的链接或收件地址。
+
+---
+
+## ❓ 常见问题
+
+<details>
+<summary><b>下载失败或安装中断，如何继续？</b></summary>
+
+请先看失败步骤。`pkg` 报错时检查 Termux 软件源，克隆和脚本下载失败时检查 GitHub 与原始文件域名，npm 报错时检查软件源、剩余空间和 Node.js 版本。curl 错误 `6` 表示域名解析失败，`7` 表示无法连接，`28` 表示请求超时。
+
+解决原因后重新执行安装命令。不要删除原有酒馆目录或直接用新仓库覆盖它。若提示现有目录无效，请先备份，再核实 `.git`、`server.js` 和 `package.json`。
+
+</details>
+
+<details>
+<summary><b>提示已有服务运行，或浏览器无法访问怎么办？</b></summary>
+
+先检查其他 Termux 会话。已有服务请使用原地址，或在原会话按 `Ctrl+C` 停止。等待其他维护操作结束后再试。`~/.st_run.flock` 可以长期存在，进程退出后系统会释放锁，无需手动删除该文件。
+
+先从本机检查终端打印的地址和端口，再检查其他设备的网络、热点隔离和白名单。获取内网地址失败时可查看 Android 的 Wi-Fi 详情。若能打开页面但模型没有响应，请单独核对 API 设置和服务商返回信息。
+
+</details>
+
+<details>
+<summary><b>出现 EBADENGINE、缺少依赖或 YAML 校验失败怎么办？</b></summary>
+
+用 `5 → 1` 查看 Node.js 和 npm 版本。出现 `EBADENGINE` 时按报错中的版本范围选择兼容环境，避免强制跳过检查。执行 `5 → 2` 修复依赖。首次启动前可能还没有 `config.yaml`，请先启动一次再停服配置。若仍无法解析，请检查缩进、重复键、字段类型及备份文件内容。
+
+</details>
+
+<details>
+<summary><b>备份目录不可用，或看不到导入文件怎么办？</b></summary>
+
+检查 Termux 的存储权限、`~/storage/shared` 和备份目录。已有内容的 `~/storage` 会保留，请先确认其中是否有个人文件，避免直接重建目录。核对 ZIP 文件名前缀及后缀、所选导入类型、存储空间和文件权限。把损坏的压缩包改名无法修复内容。
+
+</details>
+
+<details>
+<summary><b>提示 Git 有本地修改或无法快进怎么办？</b></summary>
+
+在 Termux 命令行运行以下只读命令，检查当前分支、提交和改动。请先备份私有数据，并妥善保存自己的代码修改。若存在未完成的 Git 操作，请先处理再重试。
+
+```bash
+git -C "$HOME/SillyTavern" status --short --branch
+git -C "$HOME/SillyTavern" log -5 --oneline --decorate
+```
+
+</details>
 
 ---
 
@@ -72,7 +285,7 @@
 - 🔗 **进程与网络**：仅清理本次启动会话的服务，下载统一设置超时、低速检测和重试
 - 🧩 **插件与作者**：新增 [小白X](https://github.com/RT15548/LittleWhiteBox)、[柏宝书](https://github.com/baibai-git/ST-BaiBai-Book)、[提示词模板](https://github.com/zonde306/ST-Prompt-Template)，支持安装与卸载；[记忆表格](https://github.com/muyoou/st-memory-enhancement) 补齐木悠、LSR 两位开发作者，模型插件统一命名为“自定义模型”
 - ✍️ **署名格式**：开发作者优先使用中文名，无中文名时保留英文，多位作者用顿号分隔；版权署名使用英文，项目与插件说明的版权年份统一为 © 2026
-- 🎯 **酒馆社群**：[酒馆频道](https://discord.gg/sillytavern)、[类脑频道](https://discord.gg/odysseia)、[旅程频道](https://discord.gg/elysianhorizon)、[棱镜频道](https://discord.gg/prismairp)、[尾巴镇频道](https://discord.gg/puppyboo)、[喵喵电波频道](https://discord.gg/TvenmeVWKd)、[LOFI频道](https://discord.gg/kRxYXRcnJE)，共 7 项，输入频道编号后回车即可选择
+- 🎯 **酒馆社群**：[酒馆频道](https://discord.gg/sillytavern)、[类脑频道](https://discord.gg/odysseia)、[旅程频道](https://discord.gg/elysianhorizon)、[棱镜频道](https://discord.gg/prismairp)，共 4 项，输入频道编号后回车即可选择
 - 💬 **加群交流**：现有群统一命名为 [QQ一群（807134015）](https://qm.qq.com/q/Z1kk7tCrcG)，新增 [QQ二群（1039656113）](https://qm.qq.com/q/jgakXZz3Xi)；作者信息展示两个群号，加群交流支持选择一群或二群，文档中的加群入口同步更新
 - 🖌️ **字体致谢与许可**：感谢 [subframe7536](https://github.com/subframe7536) 提供 [Maple Mono](https://github.com/subframe7536/maple-font) 字体，作者信息中同步展示字体来源与许可；仓库附带上游原始许可证 [MapleMono-OFL.txt](./MapleMono-OFL.txt)，字体按 SIL Open Font License 1.1 分发
 
@@ -80,501 +293,7 @@
 
 ---
 
-## ✨ 核心特性
-
-### 🚀 极致自动化部署
-
-**一键安装，全自动配置**
-
-- ✅ **零配置安装**：一条命令完成环境检测、依赖安装、字体配置、主程序部署
-- ✅ **智能依赖管理**：自动检测并安装 Node.js、Git、curl 等核心依赖，失败自动重试
-- ✅ **开箱即用**：安装完成后自动配置启动项，重启 Termux 即可进入管理菜单
-- ✅ **容错机制**：酒馆依赖最多尝试安装 3 次，重试时保留已有模块和 npm 缓存
-
-### 🛠️ 全功能管理菜单
-
-**7 大功能模块，覆盖全生命周期管理**
-
-| 功能模块 | 核心功能 |
-|:--------|:--------|
-| **🚀 启动酒馆** | 一键启动 SillyTavern 服务，智能检测依赖完整性 |
-| **🔄 更新酒馆** | 智能检测远程更新，一键拉取最新代码并更新依赖 |
-| **🔧 酒馆配置** | 局域网访问配置、内存限制设置、配置文件恢复 |
-| **🧩 酒馆插件** | 社区热门插件一键安装/卸载，含详细说明与风险提示 |
-| **💾 系统维护** | 数据备份/恢复、依赖修复、版本信息查看 |
-| **📦 脚本管理** | 脚本在线升级、更新日志查看、一键彻底卸载 |
-| **ℹ️ 关于脚本** | 作者信息、社群入口、资源下载、反馈渠道 |
-
-### 💖 卓越用户体验
-
-**专为中文用户打造的友好界面**
-
-- 🎨 **全中文界面**：菜单、提示、帮助文档全面中文化，无语言障碍
-- 🖌️ **终端美化**：自动配置 [Maple Mono](https://github.com/subframe7536/maple-font) 等宽字体（subframe7536 开发，SIL Open Font License 1.1），提升终端可读性
-- 📱 **移动优化**：界面布局针对手机屏幕优化，操作流畅便捷
-- 🔗 **智能跳转**：支持一键跳转 QQ一群、QQ二群、邮件客户端、Discord 频道
-
-### 🌐 丰富资源生态
-
-**连接社区，获取资源**
-
-- 📦 **应用一键安装**：内置 [Discord 348.10 - Stable](https://github.com/print-yuhuan/SillyTavern-Termux/releases/tag/Discord_348.10-Stable) 下载器（arm64-v8a，Android 7.0+），下载后自动调用系统安装器（termux-open，兼容新版 Android）
-- 🎯 **社群直达**：7 个 Discord 社群（酒馆频道、类脑频道、旅程频道、棱镜频道、尾巴镇频道、喵喵电波频道、LOFI频道）一键访问
-- 🧩 **插件市场**：集成酒馆助手、记忆表格、自定义模型、小白X、柏宝书、提示词模板、龙血玄黄·数据库，支持安装与卸载
-- 📚 **完善帮助**：详细的局域网配置指南、常见问题解答
-
-### 🔒 数据安全保障
-
-**完善的备份与恢复机制**
-
-- 💾 **多层级备份**：支持用户数据独立备份和完整本体备份
-- 📤 **便捷导出**：备份文件自动保存至手机「SillyTavern」专用文件夹
-- 📥 **智能恢复**：自动检测存储权限，从备份目录智能识别文件，一键恢复
-- 🧪 **完整性校验**：恢复前自动校验压缩包，先解压到临时目录、成功后才替换，损坏备份不会破坏现有数据
-- ⚠️ **安全提示**：恢复操作前强制确认，避免误操作导致数据丢失
-- 🔐 **权限管理**：导出/导入前自动检测并申请存储权限，确保操作顺利进行
-
----
-
-## 🚀 快速上手
-
-只需三步，即可在安卓设备上运行 SillyTavern！
-
-### 步骤 1：安装 Termux
-
-> ⚠️ **重要提示**：推荐使用官方 GitHub 或 F-Droid 发行版。Google Play 目前有面向 Android 11+ 的实验分支，与常用发行版存在功能差异，完整兼容性需要单独验证。
-
-#### 📥 官方下载渠道
-
-| 渠道 | 版本 | 推荐度 | 下载链接 |
-|:---:|:---:|:---:|:---:|
-| **GitHub** | v0.118.3（稳定版） | ⭐⭐⭐⭐⭐ | [下载 APK](https://github.com/termux/termux-app/releases/download/v0.118.3/termux-app_v0.118.3+github-debug_universal.apk) |
-| **GitHub** | v0.119.0-beta.3 | ⭐⭐⭐⭐ | [下载 APK](https://github.com/termux/termux-app/releases/download/v0.119.0-beta.3/termux-app_v0.119.0-beta.3+apt-android-7-github-debug_universal.apk) |
-| **F-Droid** | v0.118.3（稳定版） | ⭐⭐⭐⭐⭐ | [下载 APK](https://f-droid.org/repo/com.termux_1002.apk) |
-| **F-Droid** | v0.119.0-beta.3 | ⭐⭐⭐⭐ | [下载 APK](https://f-droid.org/repo/com.termux_1022.apk) |
-
-> 💡 **下载遇到问题？** 加入 [QQ一群（807134015）](https://qm.qq.com/q/Z1kk7tCrcG) 或 [QQ二群（1039656113）](https://qm.qq.com/q/jgakXZz3Xi)，群文件中提供 Termux 安装包备用下载。
-
----
-
-### 步骤 2：一键安装脚本
-
-打开 Termux，粘贴并执行以下命令：
-
-```bash
-curl -fLsS --connect-timeout 10 --max-time 120 -o "$HOME/Install.sh" https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/Install.sh && bash "$HOME/Install.sh"
-```
-
-**安装过程自动完成以下操作：**
-
-1. ✅ 环境检测与存储权限配置
-2. ✅ 更新包管理器
-3. ✅ 安装核心依赖（Git、Node.js、curl 等）
-4. ✅ 下载并配置终端字体
-5. ✅ 克隆 SillyTavern 官方仓库
-6. ✅ 安装管理菜单，若已有兼容或更高版本则保留
-7. ✅ 配置菜单自启动
-8. ✅ 安装 SillyTavern 依赖包
-
-> 同一流程连续访问 GitHub 时，脚本会在两次请求之间等待至少 10 秒。
-
-> ⏱️ **预计耗时**：首次安装约 5-15 分钟（视网络状况而定）
-
----
-
-### 步骤 3：启动使用
-
-安装完成后按任意键进入管理菜单。下次打开 Termux 时，菜单会自动启动。
-
-**🎉 恭喜！现在您可以：**
-
-- 选择 `1. 启动酒馆` 开始使用 SillyTavern
-- 选择 `3. 酒馆配置` → `1. 局域网配置项` 设置局域网访问
-- 选择 `4. 酒馆插件` 安装社区热门插件
-
----
-
-## 📋 功能详解
-
-### 📊 主菜单功能总览
-
-| 序号 | 功能模块 | 详细说明 |
-|:---:|:---------|:---------|
-| **1** | **🚀 启动酒馆** | 一键启动 SillyTavern 服务，自动检测依赖完整性并启动 Node.js 服务器 |
-| **2** | **🔄 更新酒馆** | 从官方仓库拉取最新代码，自动更新依赖包，支持版本比对和增量更新 |
-| **3** | **🔧 酒馆配置** | 局域网访问开关、内存限制调整、配置文件恢复 |
-| **4** | **🧩 酒馆插件** | 社区插件一键安装/卸载，含详细功能介绍和安全提示 |
-| **5** | **💾 系统维护** | 查看依赖版本、修复环境、备份/恢复用户数据和完整本体、**版本切换** |
-| **6** | **📦 脚本管理** | 检测脚本更新、在线升级、查看更新日志、一键彻底卸载 |
-| **7** | **ℹ️ 关于脚本** | 作者信息、QQ一群、QQ二群、邮件反馈、资源下载、社群链接 |
-
-### 🔧 局域网配置详解
-
-通过 `3. 酒馆配置` → `1. 局域网配置项` 可以：
-
-- **开启/关闭网络监听**：允许局域网内其他设备访问 SillyTavern
-- **获取内网地址**：自动检测并显示设备的局域网 IP 地址
-- **查看连接帮助**：详细的局域网连接指南和常见问题解答
-
-监听配置通过校验后才写入，重启酒馆后生效。关闭监听会保留已有账户与密码认证设置。
-
-**支持的连接方式：**
-1. 两台设备连接同一 WiFi 路由器
-2. 其他设备连接本机开启的热点
-3. 本机连接其他设备开启的热点
-
-> 🔐 **安全提醒**：开启网络监听后，SillyTavern 默认用户没有密码，同一网络内的任何设备都可直接访问。请启动酒馆后在「用户设置 → 管理用户」中为账户设置密码。
-
-### 🚀 酒馆启动说明
-
-选择主菜单的 `1. 启动酒馆`。脚本优先运行 `bash start.sh`，没有启动文件时使用 `npm start`。等待终端显示服务地址，再用浏览器打开该地址。要停止酒馆，请返回原会话按 `Ctrl+C`。
-
-- **升级旧菜单**可选择 `6. 脚本管理` → `1. 菜单脚本更新`。如果菜单无法打开，请重新执行上方安装命令。无需修改 `$HOME/.env`。
-- **防止重复启动**依靠系统运行锁。若服务仍在后台运行，请先将它停止。服务及其子进程退出后，系统会自动释放锁，无需删除 `$HOME/.st_run.flock`。
-- **恢复配置**可进入 `3. 酒馆配置`，选择 `3. 恢复启动文件` 或 `4. 恢复配置文件`，分别使用同目录中的 `start.sh.bak` 或 `config.yaml.bak`。首次通过菜单修改局域网监听时会保留一份配置备份。
-
-### 🧩 可用插件列表
-
-| 插件名称 | 开发者 | 功能简介 | 使用须知 |
-|:--------|:------|:--------|:--------|
-| [**酒馆助手**](https://github.com/N0VI028/JS-Slash-Runner) | KAKAA、青空莉想做舞台少女的狗 | 渲染交互界面，运行脚本，操作变量、世界书与消息 | 当前上游要求 SillyTavern 1.13.0+；仅导入可信脚本与前端内容 |
-| [**记忆表格**](https://github.com/muyoou/st-memory-enhancement) | 木悠；配套预设作者：LSR | 编辑结构化记忆表格，管理模板，配置提示词注入与数据展示 | 仅适用于聊天补全模式；使用 LSR 预设时按其说明配置世界书、正则与提示词模板 |
-| [**自定义模型**](https://github.com/LenAnderson/SillyTavern-CustomModels) | LenAnderson | 为 OpenAI、Claude 和 Google/Gemini 连接补充模型名称 | 需填写服务商支持的准确模型名，模型权限与可用性由接口服务决定 |
-| [**小白X**](https://github.com/RT15548/LittleWhiteBox) | biex | 整合交互渲染、剧情总结、变量、绘图、语音与小白 OS | 按需启用模块；外部服务需单独配置，模板与代码应来自可信来源 |
-| [**柏宝书**](https://github.com/baibai-git/ST-BaiBai-Book) | 柏柏 | 自动摘要、分层总结、剧情台账、时间线与可选向量召回 | 需要 SillyTavern 1.12.13+；打开记忆引擎总开关，摘要可跟随主 API |
-| [**提示词模板**](https://github.com/zonde306/ST-Prompt-Template) | zonde306 | 使用 EJS 动态处理提示词与回复，管理分层变量和内容注入 | 在扩展设置中启用；模板可执行 JavaScript，仅使用可信内容 |
-| [**龙血玄黄·数据库**](https://github.com/AlbusKen/shujuku) | Albus | 管理剧情数据表与纪要，自动更新、世界书同步与按需记忆召回 | 当前安装插件版；酒馆助手为可选依赖，酒馆预设 API 生成功能需要它；避免与同一脚本版同时运行 |
-
-安装后刷新酒馆页面，再按插件说明启用和配置。详情页提供功能、依赖与相关文档；记忆表格的 LSR 配套方案、数据库的脚本版说明均已标明适用范围。
-
-> **安全提示**：酒馆助手、小白X 的代码渲染及提示词模板能够执行脚本，只应加载可信内容。向外部模型、绘图或语音服务发送数据前，请确认服务配置与发送范围。
-
-文案格式、作者署名、版权与许可来源见 [插件说明规范与资料来源](./docs/plugin-content.md)。
-
-### 👥 公有与私有插件
-
-通过 `4. 酒馆插件` → `1. 安装插件` 或 `2. 卸载插件`，先选择安装或卸载范围：
-
-| 范围编号 | 使用范围 | 插件目录 |
-|:--------|:--------|:--------|
-| **1** | 公有，供所有用户使用 | `$HOME/SillyTavern/public/scripts/extensions/third-party/` |
-| **2 起** | 私有，仅供所选用户使用；按用户名排序编号 | `$HOME/SillyTavern/data/<用户名>/extensions/` |
-
-用户列表只读取 `data` 下直接存在的用户目录，忽略 `_` 或 `.` 开头的目录、普通文件和符号链接。默认用户 `default-user` 也会列出；没有用户目录时仍可选择公有范围。私有安装会按需创建所选用户的 `extensions` 目录，不会创建用户账户或用户目录。
-
-- **安装**：选择范围后进入插件列表，再选择插件并确认安装。
-- **卸载**：选择范围后，仅显示该范围内已安装的插件，输入插件编号并确认卸载。同一插件在公有目录或其他用户目录中的副本不受影响。
-- **返回**：输入 `0` 逐级返回，可重新选择范围。
-
-### 💾 备份与恢复
-
-**支持两种备份模式：**
-
-| 备份类型 | 包含内容 | 使用场景 |
-|:--------|:--------|:--------|
-| **用户数据备份** | 角色卡、聊天记录、用户设置和插件（`data` 和 `public` 目录，不含根目录的 `config.yaml`） | 日常备份、数据迁移、设备更换 |
-| **完整本体备份** | 整个 SillyTavern 目录（含插件与自定义修改，不含 node_modules 依赖） | 系统完整备份、环境迁移 |
-
-**备份文件存储位置**：`/storage/emulated/0/SillyTavern/`（手机「SillyTavern」文件夹）
-
-**安全恢复机制：**
-- 导出时会拒绝包含符号链接的内容，以免打包目录外文件。完整备份会跳过 `node_modules` 目录内的依赖链接。
-- 恢复时仅替换真实目录。如果目标是普通文件或符号链接，请先核实路径并自行备份。
-- 🧪 恢复前自动校验压缩包完整性，损坏备份直接中止
-- 📦 先解压到临时目录并验证目录结构；替换失败时整组回滚，回滚失败会保留副本并显示位置
-- 💡 本体备份不含依赖，恢复后首次启动会自动安装（需联网）
-- 📌 恢复过程会临时占用与备份相当的额外存储空间
-- 🔒 恢复前请停止所有酒馆服务；运行会话或其他维护持有系统锁时，目录替换会被拒绝
-
-**智能权限管理：**
-- 📂 导出前自动检测存储权限，未授权时自动申请
-- 📁 备份目录不存在时自动创建
-- 🔍 导入前验证备份目录和文件，提供清晰提示
-
-### 🔄 版本切换
-
-通过 `5. 系统维护` → `7. 酒馆版本切换`，可在 SillyTavern 各发布版本间自由切换：
-
-**核心功能：**
-- 🏷️ **查看版本标签**：列出所有可用的 Git 标签版本，显示发布日期和当前版本
-- 🔀 **切换酒馆版本**：切换到任意已发布的标签版本，自动重新安装对应依赖
-- 📖 **版本切换帮助**：详细的使用指南、注意事项和常见问题解答
-
-**使用场景：**
-
-| 场景类型 | 适用情况 | 操作建议 |
-|:--------|:--------|:--------|
-| **稳定性需求** | 最新版本遇到问题 | 回退到上一个稳定版本 |
-| **兼容性测试** | 验证插件兼容性 | 切换到不同版本进行测试 |
-| **版本体验** | 体验历史功能 | 切换到特定版本探索 |
-
-**安全保障：**
-- ⚠️ 切换前自动检测未提交的更改
-- 🔒 二次确认机制防止误操作
-- 💾 建议切换前先备份数据
-- 🔄 支持通过「更新酒馆」回到最新 release 分支
-
-**智能依赖管理：**
-- 🔧 版本切换后使用 npm 安装目标版本所需依赖
-- 🧪 切换代码前检查目标版本的 Node.js 要求，不兼容时保留当前代码与依赖
-- ♻️ 安装最多尝试 3 次，若失败请查看终端错误信息
-- 📦 失败时提供修复建议和指引
-
----
-
-## 📌 注意事项
-
-### 系统要求
-
-- ✅ **操作系统**：Android 7.0 及以上版本
-- ✅ **Termux 版本**：v0.118.3 或更高（请使用官方渠道下载）
-- ✅ **存储空间**：至少 500MB 可用空间（推荐 1GB 以上）
-- ✅ **网络连接**：稳定的网络环境（首次安装需下载约 200MB 数据）
-- ✅ **Node.js 版本**：当前 SillyTavern release 要求 20.x 或更高，具体以目标版本 `package.json` 中的 `engines.node` 为准（脚本安装依赖时会检查兼容性）
-
-### 权限要求
-
-首次运行脚本时，需要授予以下权限：
-
-- 📂 **存储权限**：用于备份/恢复数据、访问「SillyTavern」备份文件夹
-- 🌐 **网络权限**：用于下载依赖、更新程序和访问 AI 服务
-
-> ⚠️ 请务必在弹窗提示时点击「允许」，否则部分功能将无法正常使用。
-
-**权限说明：**
-- 安装脚本和菜单脚本会在需要时自动申请存储权限
-- 存储权限用于在 `/storage/emulated/0/SillyTavern/` 目录中读写备份文件
-- 如果权限申请失败，相关备份/恢复功能将无法使用
-
-### 使用建议
-
-- 📶 **网络环境**：建议在 WiFi 环境下进行首次安装和大版本更新
-- 🔄 **定期备份**：建议每周备份一次用户数据，避免意外丢失
-- 📱 **设备性能**：推荐使用内存 4GB 及以上的设备，以获得更流畅的体验
-- 🔋 **后台运行**：启动酒馆时脚本会自动启用唤醒锁（termux-wake-lock）并在退出时解除；使用期间仍建议尽量保持 Termux 前台运行，防止系统杀后台
-
----
-
-## ❓ 常见问题
-
-### 🧰 安装与环境
-
-<details>
-<summary><b>Q1：应该选择哪个 Termux 下载渠道？</b></summary>
-
-**A：** Google Play 目前提供面向 Android 11+ 的实验分支，与 GitHub/F-Droid 发行版存在功能和兼容性差异。为了获得本项目推荐的运行环境，建议从 [GitHub Releases](https://github.com/termux/termux-app/releases) 或 [F-Droid](https://f-droid.org/packages/com.termux/) 下载；实验分支的完整兼容性需要单独验证。详情请参阅 [Termux 官方安装说明](https://github.com/termux/termux-app#google-play-store-experimental-branch)。
-</details>
-
-<details>
-<summary><b>Q2：安装过程中出现网络错误或下载失败怎么办？</b></summary>
-
-**A：** 可尝试以下解决方案：
-1. 检查网络连接是否稳定，建议切换至 WiFi 环境
-2. 确认能否访问 GitHub（可在浏览器中打开 github.com 测试；部分网络禁 ping，ping 不通不代表网络不可用）
-3. 如果多次失败，可尝试更换镜像源或使用代理
-4. 加入 [QQ一群（807134015）](https://qm.qq.com/q/Z1kk7tCrcG) 或 [QQ二群（1039656113）](https://qm.qq.com/q/jgakXZz3Xi) 寻求技术支持
-
-**常见错误代码：**
-- `curl: (6)` - DNS 解析失败，检查网络连接
-- `curl: (7)` - 无法连接到服务器，检查防火墙或代理设置
-- `curl: (28)` - 连接超时，网络不稳定或服务器繁忙
-</details>
-
-### 💾 备份与数据
-
-<details>
-<summary><b>Q3：如何备份我的角色卡和聊天记录？</b></summary>
-
-**A：** 按照以下步骤操作：
-1. 进入主菜单，选择 `5. 系统维护`
-2. 选择 `3. 导出酒馆数据`
-3. 脚本会自动检测存储权限（如未授权会弹窗申请）
-4. 自动将 `data` 和 `public` 目录打包为 ZIP 文件
-5. 备份文件保存在手机的「SillyTavern」文件夹（`/storage/emulated/0/SillyTavern/`）
-6. 文件命名格式：`SillyTavern-Data_YYYYMMDD_HHMMSS.zip`
-
-**建议备份频率**：每周一次或重要对话后立即备份。
-
-**注意事项**：
-- 首次备份时请在弹窗中点击「允许」授予存储权限
-- 备份目录不存在时会自动创建
-</details>
-
-<details>
-<summary><b>Q4：如何恢复之前的备份？</b></summary>
-
-**A：** 恢复步骤：
-1. 将备份的 `.zip` 文件放入手机的「SillyTavern」文件夹（`/storage/emulated/0/SillyTavern/`）
-2. 进入主菜单，选择 `5. 系统维护`
-3. 选择 `5. 导入酒馆数据`
-4. 脚本会自动检测存储权限（如未授权会弹窗申请）
-5. 从列表中选择要恢复的备份文件
-6. 确认覆盖警告后，脚本会自动解压并恢复数据
-
-⚠️ **重要提示**：
-- 恢复操作会覆盖当前所有数据，请谨慎操作！
-- 恢复前会自动校验备份完整性并先解压到临时目录，损坏的备份会被拒绝且不影响现有数据
-- 如果看不到备份文件列表，请确认文件已放入正确的目录
-- 首次恢复时请在弹窗中点击「允许」授予存储权限
-</details>
-
-### 🌐 配置与使用
-
-<details>
-<summary><b>Q5：如何在其他设备上访问 SillyTavern？</b></summary>
-
-**A：** 按照以下步骤配置局域网访问：
-1. 进入主菜单，选择 `3. 酒馆配置` → `1. 局域网配置项`
-2. 选择 `1. 开启网络监听`
-3. 选择 `3. 获取内网地址`，记下显示的 IP 地址
-4. 确保两台设备连接同一局域网（WiFi 或热点）
-5. 在其他设备的浏览器中访问 `http://内网IP:8000/`
-
-**示例**：如果获取到的 IP 是 `192.168.1.100`，则访问 `http://192.168.1.100:8000/`
-
-> 🔐 **安全提醒**：开启监听后默认用户没有密码，请在酒馆「用户设置 → 管理用户」中设置密码，避免同网络内他人访问你的聊天记录与 API 密钥。
-</details>
-
-<details>
-<summary><b>Q6：安装后无法启动 SillyTavern，显示依赖错误？</b></summary>
-
-**A：** 尝试修复依赖环境：
-1. 进入主菜单，选择 `5. 系统维护`
-2. 选择 `2. 修复依赖环境`
-3. 脚本会自动重新安装所有必要的依赖包
-4. 修复完成后，重新尝试启动 SillyTavern
-
-如果问题仍未解决，请加入 [QQ一群（807134015）](https://qm.qq.com/q/Z1kk7tCrcG) 或 [QQ二群（1039656113）](https://qm.qq.com/q/jgakXZz3Xi)，并提供详细的错误信息。
-</details>
-
-<details>
-<summary><b>Q7：可以同时运行多个插件吗？</b></summary>
-
-**A：** 可以。SillyTavern 支持同时加载多个插件，但请注意：
-- 部分插件可能存在功能冲突
-- 过多插件会增加内存占用，影响性能
-- 建议根据实际需求选择性安装必要的插件
-</details>
-
-<details>
-<summary><b>Q8：如何完全卸载 SillyTavern-Termux？</b></summary>
-
-**A：** 完全卸载步骤：
-1. **备份重要数据**（如需保留）
-2. 进入主菜单，选择 `6. 脚本管理`
-3. 选择 `3. 一键卸载酒馆`
-4. 确认后会删除酒馆目录、菜单、安装脚本和内存设置，并清理菜单自启动项。手机共享存储中的备份和主目录的 `.env` 会保留。
-5. 卸载 Termux 应用（可选）
-
-⚠️ **注意**：卸载操作不可逆，请务必先备份重要数据！
-</details>
-
-### 🔄 更新与版本
-
-<details>
-<summary><b>Q9：更新 SillyTavern 会丢失我的数据吗？</b></summary>
-
-**A：** “更新酒馆”会从 `origin/release` 快进更新代码并检查依赖。若检测到未提交的代码修改、无法快进的本地提交或会被覆盖的文件，更新会停止。请先备份用户数据，再检查终端提示，保存自己的改动后重试。
-</details>
-
-<details>
-<summary><b>Q10：如何切换到旧版本的 SillyTavern？</b></summary>
-
-**A：** 使用版本切换功能：
-1. 进入主菜单，选择 `5. 系统维护`
-2. 选择 `7. 酒馆版本切换`
-3. 选择 `1. 查看版本标签` 浏览可用版本
-4. 选择 `2. 切换酒馆版本`，输入要切换的版本序号
-5. 确认后会自动切换版本并重新安装依赖
-
-⚠️ **注意事项**：
-- 切换前建议先备份数据
-- 存在未提交的代码修改时会暂停切换，请先提交或另存改动
-- 需要良好的网络连接以安装依赖
-- 如需回到最新版本，使用「更新酒馆」功能
-</details>
-
-<details>
-<summary><b>Q11：版本切换后无法启动怎么办？</b></summary>
-
-**A：** 可能是依赖安装失败，尝试以下解决方案：
-1. 检查依赖是否安装成功（查看切换时的提示信息）
-2. 进入主菜单，选择 `5. 系统维护` → `2. 修复依赖环境`
-3. 修复完成后重新尝试启动
-4. 如果问题仍然存在，可以切换回其他稳定版本
-
-**预防措施**：
-- 切换版本前确保网络连接稳定
-- 耐心等待依赖安装完成，不要中断过程
-</details>
-
-### 🚀 启动与 API 配置
-
-<details>
-<summary><b>Q12：旧版用户如何升级菜单？</b></summary>
-
-**A：** 在 `6. 脚本管理` 中选择 `1. 菜单脚本更新`，更新完成后直接选择 `1. 启动酒馆`。主菜单的 `2. 更新酒馆` 用于更新 SillyTavern 本体。
-
-</details>
-
-<details>
-<summary><b>Q13：提示已有服务仍在运行，怎么办？</b></summary>
-
-**A：** 返回启动酒馆的 Termux 会话，按 `Ctrl+C` 停止服务。确认其他安装或维护操作已经结束后重试。即使锁文件仍在，也无需手动删除。
-
-</details>
-
-<details>
-<summary><b>Q14：酒馆启动后，如何连接模型 API？</b></summary>
-
-**A：** 在酒馆的「API 连接」页面选择服务商，按服务商说明填写所需的 API 地址、密钥和模型，然后连接。酒馆页面能打开只代表酒馆服务已启动，不代表模型 API 已连接。
-
-</details>
-
-### ⚙️ 脚本与自定义
-
-<details>
-<summary><b>Q15：脚本是否支持自定义配置？</b></summary>
-
-**A：** 支持。高级用户可以通过以下方式自定义：
-- 编辑 `$HOME/SillyTavern/config.yaml` 自定义 SillyTavern 配置
-- 修改 `$HOME/Menu.sh` 添加自定义菜单选项
-
-菜单中的内存限制保存在 `$HOME/.st-memory-limit`，通过 `NODE_OPTIONS` 在下次启动时应用，更新酒馆后继续保留。旧版写在 `start.sh` 中的标准内存参数会在启动或更新时自动迁移。
-
-建议在修改前备份原始文件。
-</details>
-
-<details>
-<summary><b>Q16：更新脚本会影响我的本地配置吗？</b></summary>
-
-**A：** 菜单自更新只会替换通过版本和语法校验的 `Install.sh`、`Menu.sh`。如果直接改过这些脚本，请先另存一份。下载或校验失败的文件会保留原版，之后可以再次检查更新。
-
-仓库中的 `.env` 只提供远程版本号和资源链接。安装、启动、更新和卸载均不依赖主目录中的 `$HOME/.env`。内存限制和酒馆配置分别保存在 `$HOME/.st-memory-limit` 和 `$HOME/SillyTavern/config.yaml`。
-</details>
-
----
-
-## 🔗 相关链接
-
-### SillyTavern 官方资源
-
-- 📦 **官方仓库**：[SillyTavern/SillyTavern](https://github.com/SillyTavern/SillyTavern)
-- 📖 **官方文档**：[docs.sillytavern.app](https://docs.sillytavern.app/)
-- 💬 **Discord 服务器**：[discord.gg/sillytavern](https://discord.gg/sillytavern)
-- 🗣️ **Reddit 社区**：[r/SillyTavernAI](https://reddit.com/r/SillyTavernAI)
-
-### 本项目资源
-
-- 🏠 **项目主页**：[github.com/print-yuhuan/SillyTavern-Termux](https://github.com/print-yuhuan/SillyTavern-Termux)
-- 📋 **问题反馈**：[提交 Issue](https://github.com/print-yuhuan/SillyTavern-Termux/issues)
-- 📝 **更新日志**：[查看 Releases](https://github.com/print-yuhuan/SillyTavern-Termux/releases)
-
----
-
 ## 💬 社区与支持
-
-### 获取帮助的多种方式
 
 <table>
 <tr>
@@ -591,7 +310,7 @@ curl -fLsS --connect-timeout 10 --max-time 120 -o "$HOME/Install.sh" https://raw
 <br>
 <a href="https://qm.qq.com/q/jgakXZz3Xi">点击加入 QQ二群</a>
 <br><br>
-实时在线交流<br>快速获取帮助<br>分享使用经验
+交流安装与使用经验
 </td>
 <td align="center" width="33%">
 <img src="https://img.shields.io/badge/Email-print.yuhuan@gmail.com-red?style=for-the-badge&logo=gmail" alt="Email"/>
@@ -600,7 +319,7 @@ curl -fLsS --connect-timeout 10 --max-time 120 -o "$HOME/Install.sh" https://raw
 <br>
 <a href="mailto:print.yuhuan@gmail.com">发送邮件</a>
 <br><br>
-详细问题描述<br>功能建议提交<br>商业授权咨询
+提交问题描述与建议
 </td>
 <td align="center" width="33%">
 <img src="https://img.shields.io/badge/GitHub-Issues-black?style=for-the-badge&logo=github" alt="GitHub Issues"/>
@@ -614,109 +333,31 @@ Bug 报告<br>功能请求<br>公开讨论
 </tr>
 </table>
 
-### 反馈时请提供
+反馈时请附上设备型号、Android 与 Termux 版本、脚本和酒馆版本、出错步骤及相关日志。分享前请遮盖 API 密钥、访问令牌、账户信息和聊天内容。
 
-为了更快地解决问题，请在反馈时提供以下信息：
+[项目主页](https://github.com/print-yuhuan/SillyTavern-Termux) · [历史发布资源](https://github.com/print-yuhuan/SillyTavern-Termux/releases) · [SillyTavern 官方文档](https://docs.sillytavern.app/) · [官方 Discord](https://discord.gg/sillytavern) · [Reddit 社区](https://reddit.com/r/SillyTavernAI)
 
-- 📱 **设备信息**：手机型号、Android 版本
-- 📦 **软件版本**：Termux 版本、脚本版本
-- 📋 **问题描述**：详细的错误信息或截图
-- 🔄 **复现步骤**：如何触发该问题
+## 🧪 回归测试
 
----
-
-## 🤝 贡献指南
-
-欢迎为本项目贡献代码或建议！
-
-### 如何贡献
-
-1. **Fork 本仓库**到您的 GitHub 账户
-2. **克隆仓库**到本地：`git clone https://github.com/your-username/SillyTavern-Termux.git`
-3. **创建分支**：`git checkout -b feature/your-feature-name`
-4. **提交更改**：`git commit -m "Add: your feature description"`
-5. **推送到 GitHub**：`git push origin feature/your-feature-name`
-6. **提交 Pull Request**，描述您的更改
-
-### 贡献类型
-
-- 🐛 **Bug 修复**：修复已知问题
-- ✨ **新功能**：添加实用的新功能
-- 📝 **文档改进**：完善 README、添加使用指南
-- 🌍 **国际化**：翻译成其他语言
-- 🎨 **界面优化**：改进菜单布局和交互体验
-
-### 代码规范
-
-- 使用清晰的变量和函数命名
-- 添加必要的注释说明
-- 保持与现有代码风格一致
-- 测试您的更改确保功能正常
-
-### 回归测试
-
-测试在 Linux/WSL 的私有临时目录运行，不操作真实酒馆数据。请以普通用户运行，准备 Python 3、Bash、Git、Node.js、npm、GNU coreutils、findutils、flock 和 unzip。测试使用本地 Git 仓库与模拟下载，npm 在离线模式运行。YAML 回归还需一个已有的 `yaml` 包，可使用酒馆已安装的依赖：
+请在 Linux 或 WSL 中以普通用户进入本仓库根目录。准备 Bash、Python 3、Git、Node.js、npm、GNU coreutils、findutils、awk、`cmp`、`flock` 和 Info-ZIP 的 `unzip`。将 `ST_REVIEW_YAML_DIR` 指向已有的 `yaml` 包目录，按实际路径调整。
 
 ```bash
+bash -n Install.sh
+bash -n Menu.sh
 ST_REVIEW_YAML_DIR="$HOME/SillyTavern/node_modules/yaml" python3 -m unittest discover -s tests -v
+git diff --check
 ```
 
-YAML 包未提供时，相应测试会明确跳过；发布前请确保这些测试也全部通过。
+测试使用独立临时目录、本地 Git 仓库和模拟下载，真实 npm 用例以离线模式运行。未指定路径且系统找不到 `yaml` 时，相关测试会跳过。验收时请检查失败、错误和跳过数量，并在 Android 的真实 Termux 环境中用隔离数据核对本次修改后的脚本。
 
----
+欢迎通过 [Pull Request](https://github.com/print-yuhuan/SillyTavern-Termux/pulls) 提交改进。请同时说明改动、验证环境、测试结果及未覆盖项，Shell 脚本与 `.env` 使用 LF 换行。
 
-## 📄 开源协议
+## 📄 许可与致谢
 
-### 本项目许可
-
-本项目采用 **自定义非商业许可协议**（基于 CC BY-NC 4.0），主要条款：
-
-- ✅ **允许**：个人使用、学习、修改、分发
-- ❌ **禁止**：商业用途、出售、集成到付费产品
-- 📝 **要求**：署名原作者、包含许可协议文本
-
-### SillyTavern 许可
-
-本项目部署的 [SillyTavern](https://github.com/SillyTavern/SillyTavern) 采用 **AGPL-3.0** 许可协议。
-
-### Maple Mono 字体许可
-
-仓库内的 `MapleMono.ttf` 为 **Maple Mono NF CN** 字体，来源于 [subframe7536/maple-font](https://github.com/subframe7536/maple-font)，由 **subframe7536** 开发。
-
-该字体采用 **SIL Open Font License 1.1**，字体的原始版权与许可声明完整保存在 [MapleMono-OFL.txt](./MapleMono-OFL.txt)，字体资源按该许可证分发。
-
-### 商业授权
-
-本项目禁止用于商业用途，请通过以下方式联系作者：
-
-- 📧 邮件：print.yuhuan@gmail.com
-- 💬 [QQ一群：807134015](https://qm.qq.com/q/Z1kk7tCrcG)
-- 💬 [QQ二群：1039656113](https://qm.qq.com/q/jgakXZz3Xi)
-
-详细许可条款请查看 [LICENSE](./LICENSE) 文件。
-
----
-
-## ⭐ 致谢
-
-### 特别感谢
-
-- 💖 **[SillyTavern](https://github.com/SillyTavern/SillyTavern)** 项目及其开发团队
-- 💖 **[Termux](https://termux.dev/)** 项目，为安卓提供了强大的 Linux 环境
-- 💖 **[Maple Mono](https://github.com/subframe7536/maple-font)** 项目及开发者 **subframe7536**，为本项目提供终端等宽字体资源
-- 💖 所有社区插件开发者（KAKAA、青空莉想做舞台少女的狗、木悠、LSR、LenAnderson、biex、柏柏、zonde306、Albus 等）
-- 💖 为本项目提供反馈和建议的所有用户
-
-### 支持本项目
-
-如果本项目对您有帮助，欢迎通过以下方式支持：
-
-- ⭐ 在 [GitHub](https://github.com/print-yuhuan/SillyTavern-Termux) 点亮 Star
-- 🔀 Fork 本项目并提交改进
-- 📢 分享给更多需要的朋友
-- 💬 加入 [QQ一群（807134015）](https://qm.qq.com/q/Z1kk7tCrcG) 或 [QQ二群（1039656113）](https://qm.qq.com/q/jgakXZz3Xi) 参与社区建设
-
-**您的支持是项目持续维护的最大动力！**
+- 本项目由 **欤歡（print-yuhuan）** 维护，脚本及文档遵循[自定义非商业许可](./LICENSE)。非商业使用、修改和分发须保留署名与完整许可，并注明所做的修改。项目禁止商业用途，不提供商业授权。
+- 感谢 [SillyTavern](https://github.com/SillyTavern/SillyTavern)（AGPL-3.0）和 [Termux](https://termux.dev/) 的开发团队，以及提供反馈、测试和改进的用户。
+- [MapleMono.ttf](./MapleMono.ttf) 为 **Maple Mono NF CN**，由 [subframe7536](https://github.com/subframe7536) 开发，来源为 [Maple Mono](https://github.com/subframe7536/maple-font)。字体按 **SIL Open Font License 1.1** 分发，完整版权与许可见 [MapleMono-OFL.txt](./MapleMono-OFL.txt)。
+- 感谢 KAKAA、青空莉想做舞台少女的狗、木悠、LSR、LenAnderson、biex、柏柏、zonde306、Albus 等作者。第三方插件与预设的署名和许可见[插件说明](./docs/plugin-content.md#署名与许可)。
 
 ---
 

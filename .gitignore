@@ -1,1 +1,19 @@
+# 本地依赖和测试缓存
 node_modules/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+.venv/
+
+# 个人环境和本地运行产物
+.env.*
+!.env.example
+*.log
+*.download.*
+.st_*/
+.st-*.flock
+.st_run.flock
+*.apk
+SillyTavern*.zip
+/SillyTavern/

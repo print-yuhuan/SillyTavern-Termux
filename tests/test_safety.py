@@ -139,6 +139,9 @@ args=sys.argv[1:]
 assert args.pop(0)=='-r'
 destination=args.pop(0)
 exclusions=[]
+for flag in ('-y', '-q', '-MM'):
+    if flag in args:
+        args.remove(flag)
 if '-x' in args:
     i=args.index('-x'); exclusions=args[i+1:]; args=args[:i]
 with zipfile.ZipFile(destination,'w') as z:
@@ -252,15 +255,18 @@ pkg() { [[ "$1" != install ]]; }
         shutil.rmtree(self.tavern)
         result = self.run_bash(MENU_DOWNLOAD + r'''
 git() {
-    mkdir -p "$TEST_HOME/SillyTavern/.git"
-    printf '{"name":"sillytavern","engines":{"node":">=20"}}' > "$TEST_HOME/SillyTavern/package.json"
-    printf '// server\n' > "$TEST_HOME/SillyTavern/server.js"
+    local target="${@: -1}"
+    [[ "$1" == clone && "$target" == "$TEST_HOME"/.st_clone.* ]] || return 1
+    mkdir -p "$target/.git"
+    printf '{"name":"sillytavern","engines":{"node":">=20"}}' > "$target/package.json"
+    printf '// server\n' > "$target/server.js"
 }
 ''', 'x', INSTALL, True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('安装完成', result.stdout)
         self.assertIn('npm install --engine-strict', (self.home / 'calls').read_text())
         self.assertTrue((self.tavern / 'server.js').exists())
+        self.assertFalse(list(self.home.glob('.st_clone.*')))
         self.assertFalse((self.home / '.env').exists())
 
     def test_installer_repairs_preexisting_partial_menu(self):
@@ -525,6 +531,61 @@ community_links_menu
         self.assertFalse((self.home / "BAD").exists())
         self.assertFalse(list(self.home.glob(".env.remote.*")))
 
+    def test_published_channel_list_matches_only_current_choices(self):
+        manifest = (PROJECT / ".env").read_text()
+        links = [line.split("=", 1)[1] for line in manifest.splitlines() if "_LINK=" in line]
+        self.assertEqual(links, ["https://discord.gg/" + name for name in
+                                ("sillytavern", "odysseia", "elysianhorizon", "prismairp")])
+        put(self.home / "remote", manifest + "OTHER_LINK=https://example.invalid/unused\n")
+        result = self.run_bash(r"""
+download_resource() { cat "$TEST_HOME/remote" > "$2"; }
+open_link_menu() { echo "$2" >> "$TEST_HOME/opened"; }
+community_links_menu
+""", "1\n2\n3\n4\n5\n6\n7\n0\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("请选择频道（0-4）", result.stdout)
+        self.assertEqual(result.stdout.count("无效选项"), 3)
+        self.assertEqual((self.home / "opened").read_text().splitlines(), links)
+
+    def test_android_intent_rejects_zero_exit_with_activity_error(self):
+        result = self.run_bash(r"""
+am() { echo 'Error: Activity not started, unable to resolve Intent'; }
+open_link_menu "测试" "https://example.invalid/link"
+""")
+        self.assertIn("手动访问", result.stdout)
+        self.assertNotIn("已调用系统浏览器", result.stdout)
+        self.assertNotIn("已请求系统打开链接", result.stdout)
+
+    def test_missing_mail_client_shows_copyable_recipient_once(self):
+        result = self.run_bash(r"""
+am() { echo 'Error: Activity not started, unable to resolve Intent'; }
+about_script_menu
+""", "30")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count("print.yuhuan@gmail.com"), 1)
+        self.assertIn("复制上方地址", result.stdout)
+        self.assertNotIn("已调用系统邮件应用", result.stdout)
+
+    def test_discord_keeps_existing_unrelated_download(self):
+        dest = self.root / "Download/Discord.apk"
+        put(dest, b"personal")
+        result = self.run_bash(r"""
+read_remote_manifest() { manifest[DISCORD_DOWNLOAD]=https://example.invalid/file; }
+download_validated() { touch "$TEST_HOME/downloaded"; }
+install_discord_app
+""")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(dest.read_bytes(), b"personal")
+        self.assertFalse((self.home / 'downloaded').exists())
+
+    def test_uninstall_eof_enter_and_cancel_keep_files(self):
+        put(self.home / 'Menu.sh', MENU)
+        for keys in ("", "\ny", "n", "0"):
+            with self.subTest(keys=keys):
+                self.run_bash("uninstall_all", keys)
+                self.assert_old_data()
+                self.assertTrue((self.home / 'Menu.sh').exists())
+
     def test_self_update_success_preserves_local_env(self):
         put(self.home / "Menu.sh", "MENU_VERSION=1\n")
         put(self.home / "Install.sh", "INSTALL_VERSION=1\n")
@@ -555,7 +616,7 @@ check_update
         self.assertEqual(result.stdout.strip(), "192.168.1.10")
 
     def test_non_git_uninstall_removes_tavern_and_preserves_home_env(self):
-        put(self.home / "Menu.sh", "menu")
+        put(self.home / "Menu.sh", MENU)
         put(self.home / ".env", "USER_SETTING=keep\n")
         profile = self.home / ".bashrc"
         original = '# bash $TEST_HOME/Menu.sh\nalias old="bash $TEST_HOME/Menu.sh.old"\n'
@@ -632,7 +693,8 @@ sleep 15
     def test_standalone_scripts_share_the_same_helpers(self):
         for name in ("valid_version", "get_version", "github_request", "download_resource",
                      "validate_resource", "download_validated", "install_st_deps",
-                     "validate_tavern_installation"):
+                     "validate_tavern_installation", "configure_termux_mirror", "ensure_termux_dependencies",
+                     "find_running_st_service", "storage_accessible", "request_storage_access"):
             pattern = rf"(?ms)^{name}\(\) \{{\n.*?^\}}"
             self.assertEqual(re.search(pattern, MENU).group(), re.search(pattern, INSTALL).group())
 
@@ -653,6 +715,116 @@ github_request git
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["curl", "sleep 10", "git"])
+
+    def test_github_throttle_survives_subshells_and_refuses_symlinks(self):
+        first = self.run_bash('( github_request true ); ( sleep() { echo "$1"; }; github_request true )')
+        self.assertEqual(first.stdout, "10\n")
+        lock = self.home / ".st-github.flock"
+        lock.unlink()
+        put(self.home / 'other', 'keep')
+        lock.symlink_to(self.home / 'other')
+        result = self.run_bash('github_request touch "$TEST_HOME/network"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.home / 'network').exists())
+        self.assertEqual((self.home / 'other').read_text(), 'keep')
+
+    def test_concurrent_network_commands_cannot_overlap(self):
+        result = self.run_bash(r"""
+action() {
+    mkdir "$TEST_HOME/busy" || return 3
+    command sleep 0.2
+    rmdir "$TEST_HOME/busy"
+}
+github_request action &
+first=$!
+github_request action && wait "$first"
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_manifest_with_nul_or_duplicate_links_is_rejected(self):
+        for extra in [b"JIUGUAN_LINK=https://a.invalid\nJIUGUAN_LINK=https://b.invalid\n", b"BAD=\x00\n"]:
+            put(self.home / "manifest", b"INSTALL_VERSION=1\nMENU_VERSION=2\n" + extra)
+            result = self.run_bash(r"""
+download_resource() { cat "$TEST_HOME/manifest" > "$2"; }
+declare -A manifest=()
+read_remote_manifest
+""")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(list(self.home.glob(".env.remote.*")))
+
+    def test_self_update_same_version_never_replaces_or_restarts(self):
+        put(self.home / "Install.sh", INSTALL)
+        put(self.home / "Menu.sh", MENU)
+        put(self.home / "remote", (PROJECT / ".env").read_bytes())
+        result = self.run_bash(r"""
+download_resource() { cat "$TEST_HOME/remote" > "$2"; }
+download_validated() { touch "$TEST_HOME/downloaded"; }
+check_update
+echo continued
+""")
+        self.assertIn("continued", result.stdout)
+        self.assertEqual(result.stdout.count("无需更新"), 2)
+        self.assertFalse((self.home / "downloaded").exists())
+        self.assertEqual((self.home / 'Menu.sh').read_text(), MENU)
+
+    def test_self_update_is_atomic_if_second_script_fails(self):
+        for fault in ("download", "publish"):
+            with self.subTest(fault=fault):
+                put(self.home / "Install.sh", "INSTALL_VERSION=1\n")
+                put(self.home / "Menu.sh", "MENU_VERSION=1\n")
+                result = self.run_bash(r"""
+download_resource() {
+    case "$1" in
+        */.env) printf 'INSTALL_VERSION=2\nMENU_VERSION=2\n' > "$2" ;;
+        */Install.sh) echo INSTALL_VERSION=2 > "$2" ;;
+        */Menu.sh) [[ FAULT != download ]] && echo MENU_VERSION=2 > "$2" ;;
+    esac
+}
+mv() { [[ "${@: -1}" != "$TEST_HOME/Menu.sh" ]] && safe_mv "$@"; }
+check_update
+""".replace("FAULT", fault))
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual((self.home / 'Install.sh').read_text(), "INSTALL_VERSION=1\n")
+                self.assertEqual((self.home / 'Menu.sh').read_text(), "MENU_VERSION=1\n")
+                self.assertNotIn("已更新", result.stdout)
+                self.assertFalse(list(self.home.glob(".st_update.*")))
+
+    def test_uninstall_rejects_unrelated_installation_or_symlink(self):
+        original = self.home / "original"
+        self.tavern.rename(original)
+        self.tavern.symlink_to(original, target_is_directory=True)
+        for linked in (True, False):
+            if not linked:
+                self.tavern.unlink()
+                original.rename(self.tavern)
+                put(self.tavern / 'package.json', '{"name":"other"}')
+            result = self.run_bash('uninstall_all', 'y')
+            self.assertNotEqual(result.returncode, 0)
+            self.assert_old_data()
+            self.assertEqual(self.tavern.is_symlink(), linked)
+
+    def test_uninstall_preserves_unrelated_files_profiles_and_backups(self):
+        put(self.home / 'Install.sh', 'echo personal\n')
+        put(self.home / 'Menu.sh', MENU)
+        put(self.home / '.st-memory-limit', 'personal\n')
+        put(self.home / 'profile', 'bash $TEST_HOME/Menu.sh\n')
+        (self.home / '.bash_profile').symlink_to(self.home / 'profile')
+        put(self.home / '.profile', 'echo keep\nbash "$TEST_HOME/Menu.sh"\n')
+        self.data_archive()
+        result = self.run_bash('uninstall_all', 'y')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / 'Install.sh').read_text(), 'echo personal\n')
+        self.assertEqual((self.home / '.profile').read_text(), 'echo keep\n')
+        self.assertEqual((self.home / 'profile').read_text(), 'bash $TEST_HOME/Menu.sh\n')
+        self.assertTrue((self.home / '.bash_profile').is_symlink())
+        self.assertEqual((self.home / '.st-memory-limit').read_text(), 'personal\n')
+        self.assertTrue((self.backup / 'SillyTavern-Data_test.zip').is_file())
+        self.assertFalse((self.home / 'Menu.sh').exists())
+
+    def test_apk_with_untrusted_content_fails_even_with_a_manifest(self):
+        archive(self.home / "Discord.apk", {"AndroidManifest.xml": "fake"})
+        result = self.run_bash('validate_resource "$TEST_HOME/Discord.apk" apk')
+        self.assertNotEqual(result.returncode, 0)
 
     def test_failure_prompt_is_red_and_success_prompt_is_green(self):
         bad = self.run_bash('pkg() { return 1; }; fix_dependencies')

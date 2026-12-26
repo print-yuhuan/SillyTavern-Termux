@@ -155,6 +155,34 @@ start_tavern
         self.assertEqual(target.read_text(), "keep this")
         self.assertIn("启动锁路径异常", result.stdout)
 
+    def test_invalid_installation_stops_before_launcher_or_wake_lock(self):
+        test_safety.put(self.tavern / "start.sh", 'echo launched >> "$TEST_HOME/calls"\n')
+        for filename, content in (("package.json", '{"name":"another-package"}'),
+                                  ("server.js", ""), ("start.sh", "")):
+            with self.subTest(filename=filename):
+                file = self.tavern / filename
+                original = file.read_bytes()
+                test_safety.put(file, content)
+                result = self.harness.run_bash("start_tavern")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertFalse((self.home / "calls").exists())
+                self.assert_lock_available()
+                test_safety.put(file, original)
+
+    def test_linked_launcher_and_modules_cannot_escape_installation(self):
+        outside = self.home / "unrelated"
+        test_safety.put(outside / "run", 'echo launched >> "$TEST_HOME/calls"\n')
+        for filename, target in (("start.sh", outside / "run"), ("node_modules", outside)):
+            with self.subTest(filename=filename):
+                linked = self.tavern / filename
+                linked.symlink_to(target)
+                result = self.harness.run_bash("start_tavern")
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertTrue(linked.is_symlink())
+                self.assertFalse((self.home / "calls").exists())
+                self.assert_lock_available()
+                linked.unlink()
+
     def test_system_lock_error_is_reported_as_error_not_busy(self):
         result = self.harness.run_bash("flock() { return 69; }; start_tavern")
         self.assertNotEqual(result.returncode, 0)
@@ -221,7 +249,34 @@ wait "$first"
         test_safety.put(self.tavern / "start.sh", "#!/bin/bash\nexit 42\n")
         result = self.harness.run_bash("start_tavern")
         self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertIn("状态码 42", result.stdout)
         self.assertEqual((self.home / "calls").read_text(), "unlock\n")
+        self.assert_lock_available()
+
+    def test_failed_wake_lock_does_not_release_another_sessions_lock(self):
+        result = self.harness.run_bash("termux-wake-lock() { return 1; }; start_tavern")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("唤醒锁不可用", result.stdout)
+        self.assertEqual((self.home / "calls").read_text().splitlines(), [f"npm start cwd={self.tavern}"])
+        self.assert_lock_available()
+
+    def test_sigint_cleans_up_and_allows_immediate_restart(self):
+        launcher = self.tavern / "start.sh"
+        test_safety.put(launcher, r'''#!/bin/bash
+echo "$BASHPID" > "$TEST_HOME/tavern.pid"
+kill -INT "$TEST_SESSION_PID"
+exec sleep 30
+''')
+        result = self.harness.run_bash("start_tavern", timeout=12)
+        self.assertEqual(result.returncode, 130, result.stderr)
+        pid = int((self.home / "tavern.pid").read_text())
+        self.assertFalse(Path(f"/proc/{pid}").exists())
+        self.assertEqual((self.home / "calls").read_text(), "unlock\n")
+        self.assert_lock_available()
+        test_safety.put(launcher, 'echo restarted >> "$TEST_HOME/calls"\n')
+        result = self.harness.run_bash("start_tavern")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.home / "calls").read_text().splitlines(), ["unlock", "restarted", "unlock"])
         self.assert_lock_available()
 
     def test_sighup_stops_owned_service_and_releases_lock(self):

@@ -3,6 +3,7 @@
 Use the private HOME and guarded file operations from test_safety. Git cloning is
 stubbed; no network requests, browser actions or real plugin installs occur.
 """
+import fcntl
 import re
 import unittest
 
@@ -21,7 +22,8 @@ PLUGINS = [
 
 CLONE_OK = r'''
 git() {
-    [[ "$1" == 'clone' ]] || return 1
+    [[ "$1 $2 $3" == "clone --depth 1" ]] || return 1
+    shift 2
     printf '%s\n' "$2" >> "$TEST_HOME/clones"
     mkdir -p -- "$3" || return 1
     printf 'test plugin\n' > "$3/manifest.json"
@@ -79,11 +81,11 @@ class PluginTests(unittest.TestCase):
 
     def test_partial_clone_failure_can_be_retried(self):
         result = self.run_menu("4y4y0", r'''
-attempt=0
 git() {
-    attempt=$((attempt+1))
+    shift 2
     mkdir -p -- "$3" || return 1
-    if (( attempt==1 )); then
+    if [[ ! -e "$TEST_HOME/attempted" ]]; then
+        touch "$TEST_HOME/attempted"
         printf 'partial\n' > "$3/partial.txt"
         return 128
     fi
@@ -316,6 +318,39 @@ show_community_plugin_details() {
         self.assertFalse((self.home / "clones").exists())
         self.assertNotIn("安装成功。", result.stdout)
         self.assertFalse(self.plugin_root.exists())
+
+    def test_mutations_respect_maintenance_lock(self):
+        marker = self.plugin_root / 'LittleWhiteBox/user.txt'
+        test_safety.put(marker, 'keep')
+        with (self.home / '.st_run.flock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            for menu, keys in [('plugin_install_menu', '7y0'), ('plugin_uninstall_menu', '1\ny0\n')]:
+                result = self.run_menu(keys, menu=menu)
+                self.assertIn('维护仍在运行', result.stdout)
+                self.assertEqual(marker.read_text(), 'keep')
+                self.assertFalse((self.home / 'clones').exists())
+                self.assert_no_temporary_plugins()
+
+    def test_reject_missing_or_linked_manifest(self):
+        self.user_root('alice')
+        for setup in ('git() { return 0; }', CLONE_OK.replace('printf \'test plugin\\n\' > "$3/manifest.json"',
+                   'ln -s "$TEST_HOME/SillyTavern/server.js" "$3/manifest.json"')):
+            result = self.run_menu('1y0', setup=setup, scope=2)
+            self.assertIn('安装失败', result.stdout)
+            self.assert_no_temporary_plugins()
+
+    def test_signal_removes_staging_directory(self):
+        result = self.run_menu("7y0", setup='git() { kill -TERM "$BASHPID"; }')
+        self.assertNotIn("安装成功", result.stdout)
+        self.assert_no_temporary_plugins()
+        self.assertFalse((self.plugin_root / "shujuku").exists())
+
+    def test_control_characters_in_usernames_cannot_change_the_display(self):
+        root = self.user_root('alice\x1b[2J')
+        result = self.run_menu('1y0', scope=2)
+        self.assertNotIn('\x1b[2J', result.stdout)
+        self.assertFalse(root.exists())
+        self.assertFalse((self.home / 'clones').exists())
 
     def test_failed_uninstall_reports_failure_and_preserves_the_plugin(self):
         test_safety.put(self.plugin_root / "LittleWhiteBox/user.txt", "keep")
