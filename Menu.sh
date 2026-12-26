@@ -18,9 +18,17 @@ NC='\033[0m'
 
 # ==== 版本与远程资源 ====
 # 菜单版本号用于数值比较，发布更新时递增。
-MENU_VERSION=2026122501
-UPDATE_DATE="2026-12-25"
+MENU_VERSION=2026122701
+UPDATE_DATE="2026-12-27"
 UPDATE_CONTENT="
+===============================================
+SillyTavern-Termux 更新日志 2026-12-27
+===============================================
+
+  ● 一键部署命令精简为一行，安装期间的 GitHub 请求和下载重试间隔缩短至 3 秒
+  ● 菜单内的 GitHub 请求仍间隔 10 秒
+  ● 优化 README 导航、操作说明和常见问题，历史更新可在本菜单查看
+
 ===============================================
 SillyTavern-Termux 更新日志 2026-12-25
 ===============================================
@@ -396,6 +404,9 @@ check_version_compatibility() (
 )
 
 # ==== 下载与文件校验（与安装脚本保持一致）====
+# 菜单操作沿用常规 GitHub 请求间隔（秒）。
+GITHUB_REQUEST_INTERVAL=10
+
 # 只解析独立的十进制版本号。拒绝重复字段和超长数字，不执行清单内容。
 valid_version() {
     [[ "$1" =~ ^[1-9][0-9]{0,17}$ ]]
@@ -429,10 +440,10 @@ github_request() {
             exec {github_fd}>&-
             return 1
         fi
-        # 按整秒记时，边界多留一秒，防止跨秒时实际不足 10 秒。
-        if (( EPOCHSECONDS - last <= 10 )); then
-            echo -e "$CYAN$BOLD>> 等待 10 秒后继续访问 GitHub…$NC" >&2
-            sleep 10 || status=1
+        # 按整秒计时，临界秒仍需等待，避免跨秒时实际间隔过短。
+        if (( EPOCHSECONDS - last <= GITHUB_REQUEST_INTERVAL )); then
+            echo -e "$CYAN$BOLD>> 等待 ${GITHUB_REQUEST_INTERVAL} 秒后继续访问 GitHub…$NC" >&2
+            sleep "$GITHUB_REQUEST_INTERVAL" || status=1
         fi
     fi
     if (( status == 0 )); then
@@ -454,7 +465,7 @@ download_resource() {
     [ "$progress" = progress ] && display_args=(--progress-bar)
     github_request curl -q -fL "${display_args[@]}" --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 --max-time "$max_seconds" --max-filesize "$limit" \
-        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 10 \
+        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay "$GITHUB_REQUEST_INTERVAL" \
         -o "$output" -- "$url"
 }
 

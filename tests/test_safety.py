@@ -716,6 +716,21 @@ github_request git
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["curl", "sleep 10", "git"])
 
+    def test_installer_paces_github_requests_and_download_retries_at_three_seconds(self):
+        result = self.run_bash(r'''
+sleep() { echo "sleep $1"; }
+curl() { echo "$*"; return 22; }
+git() { echo git; }
+download_resource stub "$TEST_HOME/download" || [[ $? = 22 ]] || exit 1
+github_request git
+''', source=INSTALL_HELPERS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        options, *calls = result.stdout.splitlines()
+        self.assertIn("--connect-timeout 10 ", options)
+        self.assertIn("--retry-delay 3 ", options)
+        self.assertEqual(calls, ["sleep 3", "git"])
+        self.assertIn("等待 3 秒", result.stderr)
+
     def test_github_throttle_survives_subshells_and_refuses_symlinks(self):
         first = self.run_bash('( github_request true ); ( sleep() { echo "$1"; }; github_request true )')
         self.assertEqual(first.stdout, "10\n")

@@ -12,11 +12,14 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 # ==== 版本号 ====
-INSTALL_VERSION=2026122501
+INSTALL_VERSION=2026122701
 # 重装时复用符合最低版本要求的菜单。
-MIN_MENU_VERSION=2026122501
+MIN_MENU_VERSION=2026122701
 
 # ==== 下载与文件校验（与菜单脚本保持一致）====
+# 部署期间连续访问 GitHub 和下载重试的间隔（秒）。
+GITHUB_REQUEST_INTERVAL=3
+
 # 只解析独立的十进制版本号。拒绝重复字段和超长数字，不执行清单内容。
 valid_version() {
     [[ "$1" =~ ^[1-9][0-9]{0,17}$ ]]
@@ -50,10 +53,10 @@ github_request() {
             exec {github_fd}>&-
             return 1
         fi
-        # 按整秒记时，边界多留一秒，防止跨秒时实际不足 10 秒。
-        if (( EPOCHSECONDS - last <= 10 )); then
-            echo -e "$CYAN$BOLD>> 等待 10 秒后继续访问 GitHub…$NC" >&2
-            sleep 10 || status=1
+        # 按整秒计时，临界秒仍需等待，避免跨秒时实际间隔过短。
+        if (( EPOCHSECONDS - last <= GITHUB_REQUEST_INTERVAL )); then
+            echo -e "$CYAN$BOLD>> 等待 ${GITHUB_REQUEST_INTERVAL} 秒后继续访问 GitHub…$NC" >&2
+            sleep "$GITHUB_REQUEST_INTERVAL" || status=1
         fi
     fi
     if (( status == 0 )); then
@@ -75,7 +78,7 @@ download_resource() {
     [ "$progress" = progress ] && display_args=(--progress-bar)
     github_request curl -q -fL "${display_args[@]}" --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 --max-time "$max_seconds" --max-filesize "$limit" \
-        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay 10 \
+        --speed-limit 1024 --speed-time 30 --retry 2 --retry-delay "$GITHUB_REQUEST_INTERVAL" \
         -o "$output" -- "$url"
 }
 
