@@ -18,15 +18,15 @@ NC='\033[0m'
 
 # ==== 版本与远程资源 ====
 # 菜单版本号用于数值比较，发布更新时递增。
-MENU_VERSION=2026122701
+MENU_VERSION=2026122702
 UPDATE_DATE="2026-12-27"
 UPDATE_CONTENT="
 ===============================================
 SillyTavern-Termux 更新日志 2026-12-27
 ===============================================
 
-  ● 一键部署命令精简为一行，安装期间的 GitHub 请求和下载重试间隔缩短至 3 秒
-  ● 菜单内的 GitHub 请求仍间隔 10 秒
+  ● 一键部署命令精简为一行，安装器和菜单的 GitHub 请求及下载重试间隔统一为 3 秒
+  ● npm 依赖安装失败后等待 3 秒再重试，最多尝试三次
   ● 优化 README 导航、操作说明和常见问题，历史更新可在本菜单查看
 
 ===============================================
@@ -404,8 +404,8 @@ check_version_compatibility() (
 )
 
 # ==== 下载与文件校验（与安装脚本保持一致）====
-# 菜单操作沿用常规 GitHub 请求间隔（秒）。
-GITHUB_REQUEST_INTERVAL=10
+# 菜单内连续访问 GitHub 和下载重试的间隔（秒）。
+GITHUB_REQUEST_INTERVAL=3
 
 # 只解析独立的十进制版本号。拒绝重复字段和超长数字，不执行清单内容。
 valid_version() {
@@ -845,7 +845,7 @@ check_storage_permission() {
 
 # ==== SillyTavern 依赖安装（需在 SillyTavern 目录下调用）====
 install_st_deps() {
-    local attempt required_node path
+    local attempt required_node path retry_delay=3
     for path in package.json package-lock.json npm-shrinkwrap.json node_modules .npmrc; do
         if [[ -L "$path" || ( -e "$path" && "$path" = node_modules && ! -d "$path" ) \
             || ( -e "$path" && "$path" != node_modules && ! -f "$path" ) ]]; then
@@ -876,8 +876,8 @@ JS
             return 0
         fi
         if [ "$attempt" -lt 3 ]; then
-            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，10 秒后重试…${NC}"
-            sleep 10 || return 1
+            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，${retry_delay} 秒后重试…${NC}"
+            sleep "$retry_delay" || return 1
         fi
     done
     echo -e "${YELLOW}${BOLD}>> 若日志提示 EBADENGINE，请安装满足版本要求的 Node.js 后重试。${NC}"

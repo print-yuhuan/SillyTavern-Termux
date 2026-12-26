@@ -334,10 +334,13 @@ pkg() { if [[ "$1" == list-all ]]; then echo 'nodejs-lts/test'; elif [[ "$1" == 
         result = self.run_bash(r'''
 cd "$TEST_HOME/SillyTavern" || exit 1
 npm() { echo "$1" >> "$TEST_HOME/calls"; return 1; }
+sleep() { echo "sleep $1" >> "$TEST_HOME/calls"; }
 install_st_deps
 ''')
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual((self.home / "calls").read_text().splitlines(), ["install"] * 3)
+        self.assertEqual((self.home / "calls").read_text().splitlines(),
+                         ["install", "sleep 3", "install", "sleep 3", "install"])
+        self.assertEqual(result.stdout.count("3 秒后重试"), 2)
         self.assertEqual(module.read_text(), "working")
         self.assertEqual(cache.read_text(), "cached")
 
@@ -701,7 +704,7 @@ sleep 15
     def test_download_policy_has_timeouts_retries_and_resource_limits(self):
         result = self.run_bash('curl() { printf "%s\\n" "$*"; }; download_resource stub "$TEST_HOME/download" 900 progress')
         for option in ["--connect-timeout 10", "--max-time 900", "--speed-time 30", "--retry 2",
-                       "--retry-delay 10", "--progress-bar"]:
+                       "--retry-delay 3", "--progress-bar"]:
             self.assertIn(option, result.stdout)
 
     def test_consecutive_github_requests_are_paced_even_after_failure(self):
@@ -714,7 +717,8 @@ github_request curl || [[ $? = 22 ]] || exit 1
 github_request git
 ''')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["curl", "sleep 10", "git"])
+        self.assertEqual(result.stdout.splitlines(), ["curl", "sleep 3", "git"])
+        self.assertIn("等待 3 秒", result.stderr)
 
     def test_installer_paces_github_requests_and_download_retries_at_three_seconds(self):
         result = self.run_bash(r'''
@@ -733,7 +737,7 @@ github_request git
 
     def test_github_throttle_survives_subshells_and_refuses_symlinks(self):
         first = self.run_bash('( github_request true ); ( sleep() { echo "$1"; }; github_request true )')
-        self.assertEqual(first.stdout, "10\n")
+        self.assertEqual(first.stdout, "3\n")
         lock = self.home / ".st-github.flock"
         lock.unlink()
         put(self.home / 'other', 'keep')

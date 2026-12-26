@@ -31,7 +31,9 @@
 cd ~ && curl -fLO https://raw.githubusercontent.com/print-yuhuan/SillyTavern-Termux/refs/heads/main/Install.sh && sleep 3 && bash Install.sh
 ```
 
-下载完成后会等待 **3 秒** 再开始安装。安装期间连续访问 GitHub 和下载重试也会按此间隔等待。安装器会升级 Termux 软件包。若提示找不到 `curl`，请先运行 `pkg install curl`。
+下载完成后会等待 **3 秒** 再开始安装。安装器和菜单连续访问 GitHub、重试下载或重试安装 npm 依赖时，等待间隔均为 **3 秒**。
+
+安装器会升级 Termux 软件包。若提示找不到 `curl`，请先运行 `pkg install curl`。
 
 ### 3. 启动酒馆
 

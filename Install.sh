@@ -12,9 +12,9 @@ BOLD='\033[1m'
 NC='\033[0m'
 
 # ==== 版本号 ====
-INSTALL_VERSION=2026122701
+INSTALL_VERSION=2026122702
 # 重装时复用符合最低版本要求的菜单。
-MIN_MENU_VERSION=2026122701
+MIN_MENU_VERSION=2026122702
 
 # ==== 下载与文件校验（与菜单脚本保持一致）====
 # 部署期间连续访问 GitHub 和下载重试的间隔（秒）。
@@ -147,7 +147,7 @@ download_validated() {
 }
 
 install_st_deps() {
-    local attempt required_node path
+    local attempt required_node path retry_delay=3
     for path in package.json package-lock.json npm-shrinkwrap.json node_modules .npmrc; do
         if [[ -L "$path" || ( -e "$path" && "$path" = node_modules && ! -d "$path" ) \
             || ( -e "$path" && "$path" != node_modules && ! -f "$path" ) ]]; then
@@ -178,8 +178,8 @@ JS
             return 0
         fi
         if [ "$attempt" -lt 3 ]; then
-            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，10 秒后重试…${NC}"
-            sleep 10 || return 1
+            echo -e "${YELLOW}${BOLD}>> 依赖安装失败，${retry_delay} 秒后重试…${NC}"
+            sleep "$retry_delay" || return 1
         fi
     done
     echo -e "${YELLOW}${BOLD}>> 若日志提示 EBADENGINE，请安装满足版本要求的 Node.js 后重试。${NC}"
